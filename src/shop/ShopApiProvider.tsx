@@ -29,6 +29,7 @@ import {
   farmerMe,
   farmerNotifications,
   farmerContactShop,
+  farmerOpenShop,
   farmerRequestVisit,
   farmerSendMessage,
   farmerShops,
@@ -167,6 +168,15 @@ type ShopApiValue = {
   busy: boolean;
   failure: ShopFailure;
   joinWithCode: (code: string) => Promise<boolean>;
+  /**
+   * Opens a conversation with a shop the farmer picked himself, with no shop code.
+   *
+   * A shop code is a shop's way of inviting a farmer it already knows; it is not
+   * the only way in. A farmer who found a shop near him should be able to write to
+   * it without going to the counter first, so this is the entry that does that.
+   * `false` means the shop has not published that door — the code still works.
+   */
+  connectToShop: (shopId: string) => Promise<boolean>;
   joinWithLink: (link: string) => Promise<boolean>;
   forget: () => void;
   /**
@@ -663,6 +673,57 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
   );
 
   /**
+   * A conversation with a nearby shop, opened without a code.
+   *
+   * The shop is named by the farmer tapping it, and the farmer is named by the
+   * phone number on his account — the two facts a join code would have carried.
+   * The answer is the same kind of credential, so the thread, the media calls and
+   * the realtime topic all follow exactly as they do after a join.
+   */
+  const connectToShop = useCallback(
+    async (shopId: string): Promise<boolean> => {
+      if (!configured) return false;
+      if (!identity) {
+        setFailure({
+          kind: 'validation',
+          message: 'Messaging a shop needs a phone number on this account.',
+        });
+        return false;
+      }
+
+      setBusy(true);
+      setFailure(null);
+      try {
+        const result = await farmerOpenShop(identity, shopId);
+        if (!result.ok) {
+          setFailure({ kind: result.error, message: result.message });
+          return false;
+        }
+
+        const row = firstRow(result.data) ?? {};
+        const token = typeof row.token === 'string' ? row.token : null;
+        if (!token) {
+          /* Already connected to this shop: the credential that works is kept. */
+          const existing = current.current;
+          if (existing) return await load(existing.token);
+          setFailure({
+            kind: 'not-found',
+            message: 'The shop did not answer with a connection.',
+          });
+          return false;
+        }
+
+        activeShop.current = shopId;
+        setActiveShopId(shopId);
+        return await adopt(token);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [adopt, configured, identity, load],
+  );
+
+  /**
    * Does this shop take voice notes and photos?
    *
    * Asked once per connected session rather than assumed. The microphone and the
@@ -1140,6 +1201,7 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       failure,
       joinWithCode,
       joinWithLink,
+      connectToShop,
       forget: () => {
         clearShopCredential();
         void clearAccountCredential(accountId.current);
@@ -1181,6 +1243,7 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
     resolveMediaUrl,
     joinWithCode,
     joinWithLink,
+    connectToShop,
     me,
     notifications,
     refresh,

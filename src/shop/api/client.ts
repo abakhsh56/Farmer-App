@@ -227,6 +227,31 @@ export function farmerContactShop(token: string, shopId: string) {
   return callShopRpc<unknown>('farmer_api_contact_shop', { p_token: token, p_shop_id: shopId });
 }
 
+/**
+ * Opens a conversation with a shop the farmer picked himself, with no code.
+ *
+ * This is the shop's no-code entry. The farmer is identified by the phone number
+ * his account already has — the same two facts a join records — and the shop he
+ * tapped is the one the conversation is with, so nothing has to be typed and
+ * nothing has to be scanned. It answers the same `token` a join code does, which
+ * is why every call after it is unchanged.
+ *
+ * A shop backend that has not published this call answers `PGRST202`, which reads
+ * as `unavailable` here: the app says the shop has not opened itself to direct
+ * messages, and the code path still works.
+ */
+export function farmerOpenShop(
+  identity: FarmerIdentity,
+  shopId: string,
+  config: ShopApiConfig = serviceConfig.shopApi,
+) {
+  return callShopRpc<unknown>(
+    'farmer_api_open_shop',
+    { p_phone: identity.phone, p_name: identity.name, p_shop_id: shopId },
+    config,
+  );
+}
+
 export function farmerCreateCreditRequest(
   token: string,
   amount: number,

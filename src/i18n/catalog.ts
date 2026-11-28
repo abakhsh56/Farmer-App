@@ -357,6 +357,10 @@ export const en = {
   'chat.notConnected':
     'Connect to your shop to send messages, voice notes and photos here.',
   'chat.connectAction': 'Connect to a shop',
+  'chat.shopFallback': 'Shop',
+  'chat.connectFailed':
+    'This shop has not opened direct messages yet. Use its shop code to connect.',
+  'chat.useCode': 'Use a shop code',
   'chat.voice.uploading': 'Sending {percent}%',
   'chat.voice.recording': 'Recording {duration}',
   'chat.voice.preview': 'Ready to send · {duration}',
@@ -1897,6 +1901,10 @@ export const ur: Record<MessageKey, string> = {
   'chat.voice.discard': 'ریکارڈنگ حذف کریں',
   'chat.voice.failed': 'آواز کا پیغام نہیں گیا',
   'chat.send.failed': 'پیغام نہیں گیا۔ دوبارہ کوشش کریں۔',
+  'chat.shopFallback': 'دوکان',
+  'chat.connectFailed':
+    'اس دکان نے سیدھا پیغام قبول کرنا شروع نہیں کیا۔ اس کا شاپ کوڈ استعمال کریں۔',
+  'chat.useCode': 'شاپ کوڈ استعمال کریں',
   'chat.voice.uploading': 'بھیجا جا رہا ہے {percent}%',
   'chat.voice.recording': 'ریکارڈنگ {duration}',
   'chat.voice.preview': 'بھیجنے کے لیے تیار · {duration}',
