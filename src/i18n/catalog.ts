@@ -354,6 +354,13 @@ export const en = {
   'chat.voice.discard': 'Delete recording',
   'chat.voice.failed': 'Voice message not sent',
   'chat.send.failed': 'Message not sent. Try again.',
+  'chat.notConnected':
+    'Connect to your shop to send messages, voice notes and photos here.',
+  'chat.connectAction': 'Connect to a shop',
+  'chat.shopFallback': 'Shop',
+  'chat.connectFailed':
+    'This shop has not opened direct messages yet. Use its shop code to connect.',
+  'chat.useCode': 'Use a shop code',
   'chat.voice.uploading': 'Sending {percent}%',
   'chat.voice.recording': 'Recording {duration}',
   'chat.voice.preview': 'Ready to send · {duration}',
@@ -1894,6 +1901,10 @@ export const ur: Record<MessageKey, string> = {
   'chat.voice.discard': 'ریکارڈنگ حذف کریں',
   'chat.voice.failed': 'آواز کا پیغام نہیں گیا',
   'chat.send.failed': 'پیغام نہیں گیا۔ دوبارہ کوشش کریں۔',
+  'chat.shopFallback': 'دوکان',
+  'chat.connectFailed':
+    'اس دکان نے سیدھا پیغام قبول کرنا شروع نہیں کیا۔ اس کا شاپ کوڈ استعمال کریں۔',
+  'chat.useCode': 'شاپ کوڈ استعمال کریں',
   'chat.voice.uploading': 'بھیجا جا رہا ہے {percent}%',
   'chat.voice.recording': 'ریکارڈنگ {duration}',
   'chat.voice.preview': 'بھیجنے کے لیے تیار · {duration}',
@@ -3037,6 +3048,8 @@ export const ur: Record<MessageKey, string> = {
   'weather.todayTab': 'آج',
 
   // ── joining a shop by its code ───────────────────────────────────────────
+  'chat.notConnected': 'یہاں پیغام، آواز یا تصویر بھیجنے کے لیے اپنی دکان سے جڑیں۔',
+  'chat.connectAction': 'دکان سے جڑیں',
   'shop.join.title': 'اس دکان میں شامل ہوں',
   'shop.join.body': 'آپ نے دکان کا کوڈ اسکین کیا۔ شامل ہو کر دیکھیں کہ دکان میں کیا ملتا ہے اور پیغام بھیجیں۔',
   'shop.join.confirm': 'شامل ہوں',

@@ -95,6 +95,24 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
   const [sendError, setSendError] = useState<string | null>(null);
   /* The message whose details are being looked at, if any. */
   const [messageInfo, setMessageInfo] = useState<ChatMessage | null>(null);
+  /**
+   * The conversation this phone can write in, opened on the way in.
+   *
+   * A shop code is a shop's invitation, not the only door: a farmer who found the
+   * shop near him should be able to write to it without going to the counter
+   * first. So the first line he sends opens the conversation directly
+   * (`farmer_api_open_shop`), and only the shop can refuse. When it does, the
+   * reason is shown and the code path is offered beside it — a farmer is never
+   * left with a composer that silently does nothing.
+   */
+  const ensureConnected = useCallback(async (): Promise<boolean> => {
+    if (!chat.live || shop.credential) return true;
+    if (!liveDealerId) return false;
+    const opened = await shop.connectToShop(liveDealerId);
+    if (!opened) setSendError(t('chat.connectFailed'));
+    return opened;
+  }, [chat.live, liveDealerId, shop, t]);
+
   const photoInput = useRef<HTMLInputElement | null>(null);
   /* The gallery is a second door on purpose: `capture` forces the camera, and a
      farmer who already has the photo should not have to retake it. */
@@ -115,15 +133,18 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
          `audio/webm;codecs=opus` is answered with `400 unsupported mime type`. */
       const mimeType = voiceMimeTypeFor(recording.mimeType);
       requestIdentity(() => {
-        void shop.sendMedia({
-          kind: 'voice',
-          blob: recording.blob,
-          mimeType,
-          durationMs: recording.durationMs,
-        });
+        void (async () => {
+          if (!(await ensureConnected())) return;
+          await shop.sendMedia({
+            kind: 'voice',
+            blob: recording.blob,
+            mimeType,
+            durationMs: recording.durationMs,
+          });
+        })();
       }, 'session.why.message');
     },
-    [requestIdentity, shop],
+    [ensureConnected, requestIdentity, shop],
   );
 
   /*
@@ -157,18 +178,38 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
    * asked first; the credential is the fallback for its own shop alone.
    */
   const nameFor = (dealerId: string) => {
-    const fromConversation = chat.conversations.find((row) => row.dealerId === dealerId)?.name;
+    /*
+     * A name is a name.
+     *
+     * The header used to end at `lineText(dealerId)`, which spells an id out and
+     * returns it — so a conversation with a shop the platform did not describe was
+     * headed `0f3d1b50-206d-45b8-ac10-21fc123c81eb`. An id, an empty string or a
+     * UUID is refused here, and the conversation is called what it is instead.
+     */
+    const named = (value: string | null | undefined): string | null => {
+      const text = value?.trim();
+      if (!text || text === dealerId) return null;
+      return /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text) ? null : text;
+    };
+
+    const fromConversation = named(
+      chat.conversations.find((row) => row.dealerId === dealerId)?.name,
+    );
     if (fromConversation) return fromConversation;
-    const listed = shop.shops.find((row) => row.shopId === dealerId)?.name;
+    const listed = named(shop.shops.find((row) => row.shopId === dealerId)?.name);
     if (listed) return listed;
     if (dealerId === liveDealerId) {
-      const fromThread = shop.threads[dealerId]?.shopName ?? shop.thread?.shopName;
+      const fromThread = named(shop.threads[dealerId]?.shopName ?? shop.thread?.shopName);
       if (fromThread) return fromThread;
     }
-    if (dealerId === shop.credential?.shopId && shop.credential?.shopName) {
-      return shop.credential.shopName;
+    if (dealerId === shop.credential?.shopId) {
+      const fromCredential = named(shop.credential?.shopName);
+      if (fromCredential) return fromCredential;
     }
-    return lineText(dealerId, t);
+    /* A dealer the catalogue ships with still answers to its catalogue name. */
+    const key = dealerNameKey(dealerId);
+    if (key) return t(key);
+    return t('chat.shopFallback');
   };
 
   /* The data the dealer's own list holds for the shop being read, which is what the
@@ -273,6 +314,15 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
   if (chat.openThreadKey !== null) {
     const dealerId = chat.openThreadKey;
     /*
+     * This conversation is always writable.
+     *
+     * It used to be hidden behind a shop code, and the composer was replaced by a
+     * connect button — so a farmer who had found the shop near him could not write
+     * to it at all. A shop code is one way in, not the way in: `ensureConnected`
+     * opens the conversation directly on the first send, and the code is offered
+     * only when the shop itself has not published that door.
+     */
+    /*
      * A line of text, handed to the shop.
      *
      * The box used to be cleared the moment the send was *started*, so a refusal —
@@ -281,6 +331,7 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
      * refusal leaves the words in place with the reason above the composer.
      */
     const deliver = async (text: string) => {
+      if (!(await ensureConnected())) return;
       const accepted = chat.live ? await shop.send(text, dealerId) : chat.send(dealerId, text);
       if (!accepted) {
         setSendError(shop.failure?.message ?? t('chat.send.failed'));
@@ -323,6 +374,7 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
       setPhotoError(null);
       requestIdentity(() => {
         void (async () => {
+          if (!(await ensureConnected())) return;
           const compressed = await compressImage(file, { mimeType });
           /* Compression is best effort. If the platform could not encode, the
              original is all there is — and it is sent only if it was small enough. */
@@ -590,9 +642,20 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
         ) : null}
 
         {sendError ? (
-          <p role="alert" className="mx-3 mt-2 rounded-md bg-amber-50 px-3 py-2 text-caption text-amber-800 dark:bg-amber-500/20 dark:text-amber-100">
-            {sendError}
-          </p>
+          <div className="mx-3 mt-2 rounded-md bg-amber-50 px-3 py-2 dark:bg-amber-500/20">
+            <p role="alert" className="text-caption text-amber-800 dark:text-amber-100">
+              {sendError}
+            </p>
+            {chat.live && shop.credential === null ? (
+              <button
+                type="button"
+                onClick={() => setConnecting(true)}
+                className="mt-1 text-caption font-medium text-amber-900 underline underline-offset-2 dark:text-amber-100"
+              >
+                {t('chat.useCode')}
+              </button>
+            ) : null}
+          </div>
         ) : null}
 
         {recorder.status !== 'idle' ? (
@@ -729,6 +792,9 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
         ) : null}
 
         {sheet ? <ShopRequestSheet mode={sheet} onClose={() => setSheet(null)} /> : null}
+
+        {/* The way out of a conversation that cannot be written in yet. */}
+        {connecting ? <ShopConnectSheet onClose={() => setConnecting(false)} /> : null}
       </div>
     );
   }
@@ -1071,18 +1137,3 @@ function MessageInfoSheet({
   );
 }
 
-/**
- * The shop's name.
- *
- * The catalogue names the shops the app ships with; a dealer the dealer system
- * knows and the catalogue does not still gets to be listed under its own name,
- * spelled out of its id rather than shown as `dealer.someShop`.
- */
-function lineText(dealerId: string, t: (key: MessageKey, values?: Record<string, string | number>) => string): string {
-  const key = dealerNameKey(dealerId);
-  if (key) return t(key);
-  const tail = dealerId.split('.').pop() ?? dealerId;
-  return tail
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/^./, (character) => character.toUpperCase());
-}
