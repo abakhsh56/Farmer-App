@@ -543,7 +543,7 @@ async function handleAsk(body: Record<string, unknown>, caller: AuthedCaller): P
           { role: 'system', content: generalPrompt(effective, farmerPrompt.block, recommendations) },
           { role: 'user', content: question },
         ],
-        { maxTokens: 700, temperature: 0.4, thinkingLevel: 'low', timeoutMs: 20_000, maxAttempts: 2 },
+        { maxTokens: 700, temperature: 0.4, thinkingLevel: 'low', timeoutMs: 20_000, attemptTimeoutMs: 10_000, maxAttempts: 2 },
       );
       provider = general.provider;
       model = general.model;
@@ -609,7 +609,7 @@ async function handleAsk(body: Record<string, unknown>, caller: AuthedCaller): P
   const reply = await complete([
     { role: 'system', content: systemPrompt(effective, hits, farmerPrompt.block, recommendations) },
     { role: 'user', content: question },
-  ], { maxTokens: 800, thinkingLevel: 'low', timeoutMs: 20_000, maxAttempts: 2 });
+  ], { maxTokens: 800, thinkingLevel: 'low', timeoutMs: 24_000, attemptTimeoutMs: 10_000, maxAttempts: 2 });
 
   provider = reply.provider;
   model = reply.model;
@@ -641,7 +641,7 @@ async function handleAsk(body: Record<string, unknown>, caller: AuthedCaller): P
           { role: 'system', content: generalPrompt(effective, farmerPrompt.block, recommendations) },
           { role: 'user', content: question },
         ],
-        { maxTokens: 700, temperature: 0.4, thinkingLevel: 'low', timeoutMs: 12_000, maxAttempts: 1 },
+        { maxTokens: 700, temperature: 0.4, thinkingLevel: 'low', timeoutMs: 12_000, attemptTimeoutMs: 6_000, maxAttempts: 1 },
       );
       if (rescue.ok) {
         const rescueCheck = validateGeneralAnswer(rescue.text, { weatherSupplied });
