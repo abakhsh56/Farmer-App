@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   MessageCircle,
   Mic,
+  Plus,
   Search,
   Send,
   ShieldCheck,
@@ -836,7 +837,26 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
 
   return (
     <div className="flex flex-col px-4 pt-4 pb-4">
-      <h1 className="text-title">{t('chat.title')}</h1>
+      <header className="flex items-center justify-between gap-3">
+        <h1 className="text-title">{t('chat.title')}</h1>
+        {/*
+          The way in for a shop the farmer was handed a code for.
+
+          It lived on the Shop tab's heading, which is where a farmer browses — but
+          connecting a counter is something done before writing to it, and this is
+          the tab a farmer opens to talk to a shop.
+        */}
+        {shop.configured ? (
+          <button
+            type="button"
+            aria-label={t('shop.connect.title')}
+            onClick={() => setConnecting(true)}
+            className="grid size-10 shrink-0 place-items-center rounded-full bg-brand-soft text-brand"
+          >
+            <Plus className="size-5" aria-hidden />
+          </button>
+        ) : null}
+      </header>
 
       {chat.online ? null : (
         <p className="mt-2 rounded-md bg-muted px-3 py-2 text-caption text-muted-foreground">

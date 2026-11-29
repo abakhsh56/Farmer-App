@@ -393,6 +393,27 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
     });
   }
 
+  /*
+   * A reply is a read receipt, and most shop backends publish only the reply.
+   *
+   * The shop's thread carries no per-message receipt and no watermark on many
+   * deployments, so the farmer's ticks stayed grey under a message the shop had
+   * plainly opened — it answered it. A shop cannot answer a line it has not read,
+   * so every message the farmer sent *before* a later reply in the same thread is
+   * marked read at that reply's own clock. Nothing is inferred past the evidence: a
+   * thread the shop has not answered in earns no tick at all.
+   */
+  const anyMineUnread = messages.some((message) => message.from === 'me' && !message.readAt);
+  if (anyMineUnread) {
+    messages = messages.map((message, index) => {
+      if (message.from !== 'me' || message.readAt) return message;
+      const reply = messages
+        .slice(index + 1)
+        .find((later) => later.from === 'dealer' && later.sentAt);
+      return reply?.sentAt ? { ...message, readAt: reply.sentAt } : message;
+    });
+  }
+
   const offers = (Array.isArray(firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']))
     ? (firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']) as unknown[])
     : []
