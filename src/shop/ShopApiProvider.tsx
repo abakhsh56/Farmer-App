@@ -146,6 +146,17 @@ export type ShopConversation = {
   unread: number;
 };
 
+/**
+ * What a write to the shop answered.
+ *
+ * It used to be a bare `false`, which the screen turned into a generic "could not
+ * send" — so a shop that refused for a reason (a revoked invitation, a message it
+ * would not accept) was indistinguishable from the app's own silence. The shop's
+ * sentence travels with the failure now, and the screen reads what was actually
+ * said.
+ */
+export type ShopSendResult = { ok: boolean; message: string | null };
+
 type ShopApiValue = {
   status: ShopApiStatus;
   configured: boolean;
@@ -186,7 +197,7 @@ type ShopApiValue = {
    * credential still belongs to another: without it the message went to whichever
    * shop was opened last, which is not the one the farmer is looking at.
    */
-  send: (text: string, shopId?: string | null) => Promise<boolean>;
+  send: (text: string, shopId?: string | null) => Promise<ShopSendResult>;
   /** True once the shop backend has answered the media contract — voice and photos. */
   mediaSupported: boolean;
   /** Files on their way to the shop, newest last. */
@@ -1023,20 +1034,20 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
   const run = useCallback(
     async (
       action: (token: string) => Promise<{ ok: true } | { ok: false; error: ShopApiFailure; message: string }>,
-    ): Promise<boolean> => {
+    ): Promise<ShopSendResult> => {
       const token = current.current?.token;
-      if (!token) return false;
+      if (!token) return { ok: false, message: null };
       setBusy(true);
       try {
         const result = await action(token);
         if (!result.ok) {
           if (isTerminal(result.error)) expire();
           else setFailure({ kind: result.error, message: result.message });
-          return false;
+          return { ok: false, message: result.message };
         }
         setFailure(null);
         await load(token);
-        return true;
+        return { ok: true, message: null };
       } finally {
         setBusy(false);
       }
@@ -1118,16 +1129,28 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       const summary = shops.find((shop) => shop.shopId === shopId);
       const messages = entry?.messages ?? [];
       const lastMessage = messages[messages.length - 1] ?? null;
+      /*
+       * The dealer's directory entry names the shop; the conversation is the
+       * fallback.
+       *
+       * It used to be the other way round, and the thread's `shop_name` is not
+       * always the name the farmer knows the counter by — a branch that writes its
+       * own trading name into the thread was listed under that, while the same shop
+       * on the Shop tab was listed under the directory's name. One shop with two
+       * names in one app is the bug; the directory is the canonical record, so it
+       * speaks first, and the thread keeps a conversation open if the directory has
+       * not answered yet.
+       */
       const name =
-        entry?.shopName ||
         summary?.name ||
+        entry?.shopName ||
         (shopId === credential?.shopId ? credential.shopName : '') ||
         '';
 
       return {
         shopId,
         name,
-        phone: entry?.shopPhone ?? summary?.phone ?? null,
+        phone: summary?.phone ?? entry?.shopPhone ?? null,
         messages,
         lastMessage,
         lastAt: lastMessage?.sentAt ?? null,
@@ -1217,12 +1240,12 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       retryMedia,
       discardMedia,
       resolveMediaUrl,
-      askCredit: (amount, note) =>
-        run((token) => farmerCreateCreditRequest(token, amount, note, activeShop.current)),
-      askVisit: (purpose, window) =>
-        run((token) => farmerRequestVisit(token, purpose, window, activeShop.current)),
-      answerOffer: (requestId, accept, note) =>
-        run((token) => farmerAnswerOffer(token, requestId, accept, note)),
+      askCredit: async (amount, note) =>
+        (await run((token) => farmerCreateCreditRequest(token, amount, note, activeShop.current))).ok,
+      askVisit: async (purpose, window) =>
+        (await run((token) => farmerRequestVisit(token, purpose, window, activeShop.current))).ok,
+      answerOffer: async (requestId, accept, note) =>
+        (await run((token) => farmerAnswerOffer(token, requestId, accept, note))).ok,
       refresh,
       markNotificationsRead,
       seenNotificationIds: seen,

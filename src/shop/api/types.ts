@@ -44,12 +44,36 @@ export type ShopVisit = {
   purpose: string | null;
   window: string | null;
   status: string;
+  createdAt: string | null;
+};
+
+/**
+ * One credit request as the shop records it, state and amounts included.
+ *
+ * This is the whole history, not only what is waiting: the chat shows a request as
+ * a running thing — asked for, offer sent, agreed, declined — and a list filtered
+ * to the actionable rows could only ever show the last state it was in when the
+ * farmer happened to look.
+ */
+export type ShopCreditRequest = {
+  id: string;
+  /** What the farmer asked for, when the shop recorded it. */
+  requestedAmount: number | null;
+  /** What the shop offered, when it has made an offer. */
+  offerAmount: number | null;
+  note: string | null;
+  /** The shop's own word for the state, lower-cased. */
+  status: string;
+  createdAt: string | null;
 };
 
 export type ShopThread = {
   shopName: string | null;
   shopPhone: string | null;
   messages: ChatMessage[];
+  /** Every credit request on this thread, in the shop's order. */
+  creditRequests: ShopCreditRequest[];
+  /** The credit requests waiting on the farmer — the accept/decline rows. */
   offers: ShopOffer[];
   visits: ShopVisit[];
 };
@@ -393,55 +417,63 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
     });
   }
 
-  /*
-   * A reply is a read receipt, and most shop backends publish only the reply.
+    /*
+   * No reply-implies-read pass here.
    *
-   * The shop's thread carries no per-message receipt and no watermark on many
-   * deployments, so the farmer's ticks stayed grey under a message the shop had
-   * plainly opened — it answered it. A shop cannot answer a line it has not read,
-   * so every message the farmer sent *before* a later reply in the same thread is
-   * marked read at that reply's own clock. Nothing is inferred past the evidence: a
-   * thread the shop has not answered in earns no tick at all.
+   * It used to mark every message the farmer sent before a later shop reply as
+   * read, and a reply was treated as proof the shop had opened the line. It is not
+   * proof: a shop can answer the newest message without reading the ones above it.
+   * The blue tick means "the shop read this", and the only things that can say so
+   * are the shop's own receipts — a read time on the row, or the thread's read
+   * watermark handled above. A shop that publishes neither gets grey ticks, which
+   * is the truth rather than a guess dressed as one.
    */
-  const anyMineUnread = messages.some((message) => message.from === 'me' && !message.readAt);
-  if (anyMineUnread) {
-    messages = messages.map((message, index) => {
-      if (message.from !== 'me' || message.readAt) return message;
-      const reply = messages
-        .slice(index + 1)
-        .find((later) => later.from === 'dealer' && later.sentAt);
-      return reply?.sentAt ? { ...message, readAt: reply.sentAt } : message;
-    });
-  }
 
-  const offers = (Array.isArray(firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']))
+  const creditRequests = (Array.isArray(firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']))
     ? (firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']) as unknown[])
-    : []
-  )
+    : [])
     .map((entry) => {
-      const offer = record(entry);
-      const id = text(offer.id);
+      const request = record(entry);
+      const id = text(request.id);
       if (!id) return null;
-      /* The shop names these by what was asked for (`requested_amount`) and what it
-         offered (`offer_total`); the older flat names are still read beside them. */
-      const raw = firstOf(offer, ['amount', 'requested_amount', 'offer_total']);
-      const amount = typeof raw === 'number' ? raw : Number(text(raw));
+      /*
+       * The shop names these by what was asked for (`requested_amount`) and what it
+       * offered (`offer_total`); the older flat names are still read beside them.
+       * Both are kept, because the two questions a farmer has are "what did I ask
+       * for" and "what did they agree to", and one number cannot answer either.
+       */
+      const amountOf = (...keys: string[]): number | null => {
+        const raw = firstOf(request, keys);
+        const value = typeof raw === 'number' ? raw : Number(text(raw));
+        return Number.isFinite(value) && value > 0 ? value : null;
+      };
       return {
         id,
-        amount: Number.isFinite(amount) ? amount : null,
-        note: text(firstOf(offer, ['note', 'requested_note', 'offer_note'])),
-        status: (text(offer.status) ?? 'unknown').toLowerCase(),
-      } satisfies ShopOffer;
+        requestedAmount: amountOf('requested_amount', 'requestedAmount', 'amount'),
+        offerAmount: amountOf('offer_total', 'offer_amount', 'offerAmount', 'approved_amount'),
+        note: text(firstOf(request, ['note', 'requested_note', 'offer_note'])),
+        status: (text(request.status) ?? 'unknown').toLowerCase(),
+        createdAt: text(firstOf(request, ['created_at', 'createdAt', 'requested_at'])),
+      } satisfies ShopCreditRequest;
     })
-    .filter((offer): offer is ShopOffer => offer !== null)
-    /* Only an offer the shop has made and the farmer has not answered is
-       actionable; the rest are history the thread's messages already tell. */
-    .filter((offer) => offer.status === 'offered' || offer.status === 'pending');
+    .filter((request): request is ShopCreditRequest => request !== null);
+
+  /*
+   * Only an offer the shop has made and the farmer has not answered is
+   * actionable; the rest are shown by the request cards in their own states.
+   */
+  const offers: ShopOffer[] = creditRequests
+    .filter((request) => request.status === 'offered' || request.status === 'pending')
+    .map((request) => ({
+      id: request.id,
+      amount: request.offerAmount ?? request.requestedAmount,
+      note: request.note,
+      status: request.status,
+    }));
 
   const visits = (Array.isArray(firstOf(row, ['visits', 'visit_requests']))
     ? (firstOf(row, ['visits', 'visit_requests']) as unknown[])
-    : []
-  )
+    : [])
     .map((entry) => {
       const visit = record(entry);
       const id = text(visit.id);
@@ -451,6 +483,7 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
         purpose: text(visit.purpose),
         window: text(firstOf(visit, ['window', 'preferred_window', 'scheduled_for', 'day'])),
         status: (text(visit.status) ?? 'unknown').toLowerCase(),
+        createdAt: text(firstOf(visit, ['created_at', 'createdAt', 'requested_at'])),
       } satisfies ShopVisit;
     })
     .filter((visit): visit is ShopVisit => visit !== null);
@@ -459,6 +492,7 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
     shopName: text(firstOf(row, ['shop_name', 'shopName'])) ?? text(shop.name),
     shopPhone: text(firstOf(row, ['shop_phone', 'phone'])) ?? text(shop.phone),
     messages,
+    creditRequests,
     offers,
     visits,
   };

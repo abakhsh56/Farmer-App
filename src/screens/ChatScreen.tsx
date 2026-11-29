@@ -26,6 +26,7 @@ import type { MessageKey } from '@/i18n/catalog';
 import { initialsOf } from '@/lib/initials';
 import { useSession } from '@/session/SessionProvider';
 import { useShopApi } from '@/shop/ShopApiProvider';
+import { ChatRequestCards } from '@/shop/ChatRequestCards';
 import { ShopConnectSheet, ShopRequestSheet } from '@/shop/ShopRequestSheet';
 import { PhotoBubble } from '@/chat/PhotoBubble';
 import { IMAGE_TARGET_BYTES, compressImage } from '@/chat/compressImage';
@@ -112,7 +113,18 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
    */
   const ensureConnected = useCallback(async (): Promise<boolean> => {
     if (!chat.live || shop.credential) return true;
-    if (!liveDealerId) return false;
+    /*
+     * A refused connection has to say so.
+     *
+     * This used to return `false` silently when there was no shop to connect to,
+     * so the send button did nothing at all: no bubble, no error, no reason — the
+     * app looking broken while simply having nowhere to put the message. Both
+     * refusals now name themselves above the composer.
+     */
+    if (!liveDealerId) {
+      setSendError(t('chat.noShop'));
+      return false;
+    }
     const opened = await shop.connectToShop(liveDealerId);
     if (!opened) setSendError(t('chat.connectFailed'));
     return opened;
@@ -337,9 +349,21 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
      */
     const deliver = async (text: string) => {
       if (!(await ensureConnected())) return;
-      const accepted = chat.live ? await shop.send(text, dealerId) : chat.send(dealerId, text);
-      if (!accepted) {
-        setSendError(shop.failure?.message ?? t('chat.send.failed'));
+      /*
+       * The shop's own refusal, not a stale copy of it.
+       *
+       * `shop.failure` is read from this render, and the failure is set *by* the
+       * send — so the screen was showing the previous attempt's reason, or the
+       * generic one. The write now answers with the sentence it was given.
+       */
+      if (chat.live) {
+        const result = await shop.send(text, dealerId);
+        if (!result.ok) {
+          setSendError(result.message ?? t('chat.send.failed'));
+          return;
+        }
+      } else if (!chat.send(dealerId, text)) {
+        setSendError(t('chat.send.failed'));
         return;
       }
       setSendError(null);
@@ -489,40 +513,6 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
               </div>
             ) : null}
 
-            {shop.thread && shop.thread.offers.length > 0 ? (
-              <div className="rounded-lg border border-brand/40 bg-brand-soft p-3">
-                <p className="text-body-sm font-medium">
-                  {t('shop.offer.title', { shop: nameFor(dealerId) })}
-                </p>
-                {shop.thread.offers.map((offer) => (
-                  <div key={offer.id} className="mt-2 flex items-center justify-between gap-2">
-                    <span className="text-body-sm">
-                      {offer.amount !== null
-                        ? t('shop.offer.amount', { amount: offer.amount })
-                        : (offer.note ?? '')}
-                    </span>
-                    <span className="flex gap-2">
-                      <Button
-                        size="sm"
-                        className="h-9 rounded-full"
-                        onClick={() => void shop.answerOffer(offer.id, true, null)}
-                      >
-                        {t('shop.offer.accept')}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-9 rounded-full"
-                        onClick={() => void shop.answerOffer(offer.id, false, null)}
-                      >
-                        {t('shop.offer.decline')}
-                      </Button>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-
             {/* Credit and a visit are the two things a farmer asks the shop for, and
                 both are rows in the shop's contract rather than messages. */}
             <div className="flex gap-2">
@@ -643,6 +633,14 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
               {t('chat.thread.empty')}
             </p>
           )}
+
+          {/*
+            Credit and a field visit, as the things they are: a request with a state
+            and an amount, in the conversation it was made in. They used to live in a
+            strip above the composer where only an open offer was ever shown, so a
+            request the shop had answered simply disappeared from the thread.
+          */}
+          {chat.live ? <ChatRequestCards shopId={dealerId} /> : null}
         </div>
 
         {recorderMessage ? (
