@@ -3,13 +3,12 @@ import {
   Check,
   Map as MapIcon,
   MessageCircle,
-  Plus,
   Search,
   ShieldCheck,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { SectionLabel } from '@/components/SectionLabel';
+
 import { EmptyState, ErrorState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
@@ -30,7 +29,6 @@ import { initialsOf } from '@/lib/initials';
 import { useDealerSearch, useProductSearch } from '@/services/hooks';
 import { useShopApi } from '@/shop/ShopApiProvider';
 import { distanceKmBetween } from '@/shop/geo';
-import { ShopConnectSheet } from '@/shop/ShopRequestSheet';
 
 /**
  * Dealer discovery, under the rules the PRD locks: a radius the farmer chooses
@@ -120,13 +118,6 @@ export function DealersScreen({
    * the section had reset to its default while they were away.
    */
   const [ownSection, setOwnSection] = useState<'products' | 'dealers'>('dealers');
-  /*
-   * Adding a dealer by code is still here, beside the heading, but it is no longer
-   * the way in: the list above is discovered by the farmer's area and radius, and
-   * a shop code is what someone uses when they already know which counter they
-   * want. Two ways to reach a shop, one of which requires nothing.
-   */
-  const [connectOpen, setConnectOpen] = useState(false);
   const shopSection = section ?? ownSection;
   const setShopSection = onSectionChange ?? setOwnSection;
 
@@ -351,7 +342,7 @@ export function DealersScreen({
    * shop's own price and stock. A keyword belongs on the search page, one tap
    * away, which answers about shops and stock together.
    */
-  const products = useProductSearch(
+  const productsNear = useProductSearch(
     {
       radiusKm: location.radiusKm,
       origin: searchOrigin,
@@ -360,6 +351,35 @@ export function DealersScreen({
     /* Only the visible half of the screen spends a request per second. */
     locationReady && shopSection === 'products',
   );
+
+  /*
+   * Nothing on the shelf inside the chosen radius is not "nobody stocks anything".
+   *
+   * The default radius is 10 km and most areas have their only shop further out,
+   * so the first read came back empty while the dealer list right beside it was
+   * already widening to 150 km to show a shop at 77 km — and that shop's own
+   * products were on its page the whole time. The shelf now widens the same way
+   * the list does, and the count says the reach it actually used.
+   */
+  const productsNearEmpty = productsNear.status === 'ready' && productsNear.data.length === 0;
+  const productsWider = useProductSearch(
+    {
+      radiusKm: MAX_RADIUS_KM,
+      origin: searchOrigin,
+      query: '',
+    },
+    locationReady && shopSection === 'products' && productsNearEmpty,
+  );
+
+  const products =
+    productsNearEmpty && productsWider.status === 'ready' && productsWider.data.length === 0
+      ? productsNear
+      : productsNearEmpty
+        ? productsWider
+        : productsNear;
+  /** True when the shelf is showing shops beyond the radius the farmer chose. */
+  const productsWidened = products === productsWider;
+  const productKm = productsWidened ? MAX_RADIUS_KM : location.radiusKm;
 
   /*
    * The chosen filter, applied once to the merged list. A shop known only to the
@@ -391,7 +411,6 @@ export function DealersScreen({
   );
   const showsWider = rows.length === 0 && widerRows.length > 0;
   const listRows = showsWider ? widerRows : rows;
-  const listKm = showsWider ? MAX_RADIUS_KM : location.radiusKm;
 
   /*
    * A provider that reported its own failure is not an empty area. The list says
@@ -412,31 +431,8 @@ export function DealersScreen({
       <header className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <h1 className="text-title">{t('dealers.title')}</h1>
-          {/*
-            A quiet truth, not decoration: this list re-reads at least once a second
-            while it is on screen. Saying so is what stops a farmer pulling to
-            refresh a screen that is already current.
-          */}
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-brand-soft px-2 py-0.5 text-caption font-medium text-brand">
-            <span className="size-1.5 animate-pulse rounded-full bg-brand" aria-hidden />
-            {t('dealers.live')}
-          </span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {/*
-            The manual way in, exactly where a farmer looks for "add": on the
-            heading's trailing edge. It opens the same sheet as before, so a shop
-            code the farmer was given still works — the difference is that it is no
-            longer the only door.
-          */}
-          <button
-            type="button"
-            aria-label={t('shop.connect.title')}
-            onClick={() => setConnectOpen(true)}
-            className="grid size-10 place-items-center rounded-full bg-brand-soft text-brand"
-          >
-            <Plus className="size-5" aria-hidden />
-          </button>
           <SearchSettingsSheet
             radius={location.radiusKm}
             onChangeRadius={location.setRadiusKm}
@@ -482,13 +478,14 @@ export function DealersScreen({
         })}
       </div>
 
-      {shopSection === 'dealers' ? (
-        <>
       {/*
-        Opens the search page rather than filtering this list in place. Filtering
-        here could only ever match a shop's *name*, so a farmer who searched
-        "urea" got an empty list and reasonably concluded that nobody stocked it —
-        the product half of the question had nowhere to be answered.
+        One search box, above both halves.
+
+        It opens the search page rather than filtering in place: filtering here
+        could only ever match a shop's *name*, so a farmer who searched "urea"
+        got an empty list and reasonably concluded that nobody stocked it. The
+        same box sits over the shelf, where a farmer looking for one bag needs it
+        just as much.
       */}
       <button
         type="button"
@@ -499,6 +496,8 @@ export function DealersScreen({
         {t('dealers.search')}
       </button>
 
+      {shopSection === 'dealers' ? (
+        <>
       <ul className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {FILTERS.map(({ id, labelKey }) => {
           const active = id === filter;
@@ -544,19 +543,6 @@ export function DealersScreen({
 
       {!searchFailed ? (
         <>
-          {showsWider ? (
-            <p className="mt-3 text-label text-muted-foreground">
-              {t('dealers.empty.body', {
-                km: location.radiusKm,
-                place: location.placeLabel || t(areaNameKey(searchedArea)),
-              })}
-            </p>
-          ) : null}
-
-          <SectionLabel className="mt-3.5">
-            {t('dealer.search.count', { count: listRows.length, km: listKm })}
-          </SectionLabel>
-
           {listRows.length === 0 ? (
             <EmptyState
               title={t('dealers.empty.title')}
@@ -608,17 +594,10 @@ export function DealersScreen({
 
           {products.status === 'ready' && !productsFailed ? (
             <>
-              <SectionLabel className="mt-3.5">
-                {t('shop.products.count', {
-                  count: products.data.length,
-                  km: location.radiusKm,
-                })}
-              </SectionLabel>
-
               {products.data.length === 0 ? (
                 <EmptyState
                   title={t('shop.products.emptyTitle')}
-                  body={t('shop.products.emptyBody', { km: location.radiusKm })}
+                  body={t('shop.products.emptyBody', { km: productKm })}
                 />
               ) : null}
 
@@ -694,19 +673,10 @@ export function DealersScreen({
                   );
                 })}
               </ul>
-
-              {products.sourced?.sourceLabel ? (
-                <p className="mt-2 text-caption text-muted-foreground">
-                  {products.sourced.sourceLabel}
-                </p>
-              ) : null}
             </>
           ) : null}
         </>
       ) : null}
-
-      {/* The manual door, opened from the + beside the heading. */}
-      {connectOpen ? <ShopConnectSheet onClose={() => setConnectOpen(false)} /> : null}
     </div>
   );
 }

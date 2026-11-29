@@ -62,7 +62,7 @@ export type AgentDeps = {
    * Optional because a caller without services (a test, a photo diagnosis) has
    * nothing to attach.
    */
-  appData?: () => Promise<AiAppData | undefined>;
+  appData?: (question: string) => Promise<AiAppData | undefined>;
 };
 
 export type AgentReply =
@@ -110,8 +110,13 @@ export type AgentReply =
 export async function respond(question: string, deps: AgentDeps): Promise<AgentReply> {
   try {
     /* A failed reading must not fail the conversation: the model is told what is
-       missing and answers around it, which is better than a broken assistant. */
-    const appData = deps.appData ? await deps.appData() : undefined;
+       missing and answers around it, which is better than a broken assistant.
+
+       The sentence is passed too, because one reading depends on it: which
+       products the shops near this farmer have listed that match what they asked.
+       Attaching every shelf to every question would bury the answer; searching
+       with the farmer's own words is what makes "urea kahan milega" answerable. */
+    const appData = deps.appData ? await deps.appData(question) : undefined;
     const answer = await deps.ask(question, {
       ...(deps.cropCode ? { cropCode: deps.cropCode } : {}),
       ...(deps.history && deps.history.length > 0 ? { history: deps.history } : {}),

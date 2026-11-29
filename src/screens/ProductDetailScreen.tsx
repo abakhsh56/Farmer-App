@@ -178,13 +178,17 @@ export function ProductDetailScreen({
               />
             </button>
           ) : (
-            <div className="flex size-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-brand-soft to-cream-300">
-              <span className="grid size-16 place-items-center rounded-full bg-cream-50/80 text-title text-brand">
-                {initialsOf(name)}
-              </span>
-              <span className="text-caption text-muted-foreground">
-                {t('dealer.page.noPhoto')}
-              </span>
+            /*
+             * A listing with no picture still fills the frame.
+             *
+             * It used to be a small circle floating in the middle of a large empty
+             * panel, which read as a broken or half-loaded image rather than as "the
+             * shop published no photo". The frame keeps its size and its colour, and
+             * the mark sits where a picture would.
+             */
+            <div className="flex size-full items-center justify-center bg-gradient-to-br from-brand-soft to-cream-300">
+              <Package className="size-16 text-brand/60" aria-hidden />
+              <span className="sr-only">{t('dealer.page.noPhoto')}</span>
             </div>
           )}
 

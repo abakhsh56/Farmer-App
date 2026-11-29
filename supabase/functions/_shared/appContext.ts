@@ -50,6 +50,19 @@ function age(observedAt: number | null, now: number): string {
 }
 
 /**
+ * Does this request carry shop listings matched to the question?
+ *
+ * The client searches the nearest shops' shelves with the farmer's own words, so
+ * a non-empty list is the data itself saying "this question is about stock". The
+ * gateway uses that to answer conversationally: a published-entry prompt would
+ * force a citation for a question whose answer is a price in a shop.
+ */
+export function hasProductListings(value: unknown): boolean {
+  const data = record(value);
+  return Array.isArray(data?.products) && data.products.length > 0;
+}
+
+/**
  * The block, or an empty string when the device sent nothing usable.
  *
  * `now` comes from the request when supplied so that a test can freeze it;
@@ -81,19 +94,78 @@ export function appContextBlock(value: unknown, now = Date.now()): string {
   if (crop) lines.push(`Crop on the farmer's list: ${crop}${stage ? ` (${stage})` : ''}`);
   if (place || district) lines.push(`Place: ${[place, district].filter(Boolean).join(', ')}`);
 
-  const dealers = Array.isArray(data.dealers) ? data.dealers.slice(0, 6) : [];
+  /*
+   * The shops, with the number the counter is reached on.
+   *
+   * A shop used to be rendered only when it carried a distance, which dropped
+   * every shop the dealer platform knows without coordinates — and the number, the
+   * one fact a farmer most often asks for, was never sent at all. Both are here
+   * now, and neither is ever made up: no distance means no distance is printed,
+   * and a shop with no number is listed without one.
+   */
+  const dealers = Array.isArray(data.dealers) ? data.dealers.slice(0, 8) : [];
   const dealerLines: string[] = [];
   for (const raw of dealers) {
     const dealer = record(raw);
     const name = text(dealer?.name, 120);
+    if (!name) continue;
     const distance = num(dealer?.distanceKm);
-    if (!name || distance === null) continue;
     const open = bool(dealer?.openNow);
-    dealerLines.push(
-      `${name} (${distance.toFixed(1)} km${open === true ? ', open now' : open === false ? ', closed' : ''}${dealer?.verified === true ? ', verified' : ''})`,
+    const phone = text(dealer?.phone, 40);
+    const address = text(dealer?.address, 120);
+    const parts = [
+      distance !== null ? `${distance.toFixed(1)} km` : null,
+      open === true ? 'open now' : open === false ? 'closed' : null,
+      dealer?.verified === true ? 'verified' : null,
+      phone ? `phone ${phone}` : 'no phone listed',
+      address,
+    ].filter((part): part is string => Boolean(part));
+    dealerLines.push(parts.length > 0 ? `${name} (${parts.join(', ')})` : name);
+  }
+  if (dealerLines.length > 0) lines.push(`Shops in the app for this area: ${dealerLines.join('; ')}`);
+
+  /*
+   * What those shops have listed, matched to the question.
+   *
+   * "Who has urea near me?" is a stock question, and a shop list cannot answer it.
+   * The rows come from the shops' own product projection, so a price, a pack size
+   * and a stock count are quoted exactly as the shop sent them — and a NULL price
+   * is printed as "no price reported", never as zero.
+   */
+  const products = Array.isArray(data.products) ? data.products.slice(0, 8) : [];
+  const productLines: string[] = [];
+  for (const raw of products) {
+    const item = record(raw);
+    const name = text(item?.name, 140);
+    const shop = text(item?.shop, 120);
+    if (!name || !shop) continue;
+    const brand = text(item?.brand, 80);
+    const category = text(item?.category, 60);
+    const pack = text(item?.packSize, 40);
+    const price = num(item?.price);
+    const currency = text(item?.currency, 10) ?? 'Rs';
+    const qty = num(item?.availableQty);
+    const stock = bool(item?.inStock);
+    const distance = num(item?.distanceKm);
+    const phone = text(item?.phone, 40);
+    productLines.push(
+      [
+        `${name}${brand ? ` (${brand})` : ''}${category ? `, ${category}` : ''}${pack ? `, ${pack}` : ''} at ${shop}`,
+        distance !== null ? `${distance.toFixed(1)} km` : null,
+        price !== null ? `${currency} ${price}` : 'no price reported',
+        stock === true ? `in stock${qty !== null ? ` (${qty})` : ''}` : stock === false ? 'out of stock' : 'stock unknown',
+        phone ? `shop phone ${phone}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
     );
   }
-  if (dealerLines.length > 0) lines.push(`Shops the app found: ${dealerLines.join('; ')}`);
+  if (productLines.length > 0) {
+    lines.push(
+      'Product listings the shops near this farmer have sent, matched to the question:',
+      ...productLines.map((line) => `· ${line}`),
+    );
+  }
 
   const market = Array.isArray(data.market) ? data.market.slice(0, 6) : [];
   const marketLines: string[] = [];
@@ -128,6 +200,59 @@ export function appContextBlock(value: unknown, now = Date.now()): string {
   }
   if (advisoryLines.length > 0) {
     lines.push(`Advisories already shown to this farmer: ${advisoryLines.join(' | ')}`);
+  }
+
+  /*
+   * Credit and field visits.
+   *
+   * These are modules of their own, and questions about them used to be outside
+   * the assistant entirely: "did the shop accept my visit?" and "how much do I
+   * still owe?" are answerable from what the app already holds, so they belong
+   * in the same conversation as weather and prices. Only the farmer's own rows
+   * are sent, and an amount is quoted exactly as the credit page shows it.
+   */
+  const credit = Array.isArray(data.credit) ? data.credit.slice(0, 4) : [];
+  const creditLines: string[] = [];
+  for (const raw of credit) {
+    const row = record(raw);
+    const shop = text(row?.shop, 120);
+    const status = text(row?.status, 40);
+    if (!shop || !status) continue;
+    const product = text(row?.product, 120);
+    const amount = num(row?.amount);
+    const fee = num(row?.fee);
+    const due = text(row?.due, 60);
+    const outstanding = num(row?.outstanding);
+    creditLines.push(
+      [
+        `${shop}${product ? ` (${product})` : ''}: ${status.replace(/_/g, ' ')}`,
+        amount !== null ? `amount Rs ${amount}` : null,
+        fee !== null && fee > 0 ? `fee Rs ${fee}` : null,
+        due ? `due ${due}` : null,
+        outstanding !== null ? `outstanding Rs ${outstanding}` : null,
+      ]
+        .filter(Boolean)
+        .join(', '),
+    );
+  }
+  if (creditLines.length > 0) {
+    lines.push(`Credit requests this farmer has in the app: ${creditLines.join(' | ')}`);
+  }
+
+  const visits = Array.isArray(data.visits) ? data.visits.slice(0, 4) : [];
+  const visitLines: string[] = [];
+  for (const raw of visits) {
+    const row = record(raw);
+    const shop = text(row?.shop, 120);
+    const status = text(row?.status, 40);
+    if (!shop || !status) continue;
+    const requestedAt = num(row?.requestedAt);
+    visitLines.push(
+      `${shop}: ${status}${requestedAt !== null ? ` (asked ${age(requestedAt, now)})` : ''}`,
+    );
+  }
+  if (visitLines.length > 0) {
+    lines.push(`Field-visit requests this farmer has made: ${visitLines.join(' | ')}`);
   }
 
   if (lines.length === 0) return '';

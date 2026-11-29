@@ -228,9 +228,37 @@ export type AiAppWeather = {
 
 export type AiAppDealer = {
   name: string;
-  distanceKm: number;
+  /** Null when the shop has no published coordinates. */
+  distanceKm: number | null;
   openNow: boolean | null;
   verified: boolean;
+  /**
+   * The number the counter is reached on, exactly as the shop network holds it.
+   *
+   * "Which shop, and what is its number?" is the most common shop question, and
+   * it used to be unanswerable: the dealer rows the assistant received carried a
+   * name and a distance and nothing to call. A number travels only when a source
+   * actually has one — an absent number is never filled in.
+   */
+  phone?: string | null;
+  /** The shop's own address or area label, when it publishes one. */
+  address?: string | null;
+};
+
+/** One product, in the shop that lists it — the answer to "who has urea near me?". */
+export type AiAppProduct = {
+  name: string;
+  brand: string | null;
+  category: string | null;
+  packSize: string | null;
+  /** The shop's own asking price; null when the shop has not quoted one. */
+  price: number | null;
+  currency: string | null;
+  inStock: boolean | null;
+  availableQty: number | null;
+  shop: string;
+  distanceKm: number | null;
+  phone?: string | null;
 };
 
 export type AiAppRate = {
@@ -248,9 +276,30 @@ export type AiAppAdvisory = {
   kind: string;
 };
 
+/** A credit request as the credit screen shows it, already translated. */
+export type AiAppCredit = {
+  shop: string;
+  product: string | null;
+  status: string;
+  amount: number | null;
+  fee: number | null;
+  due: string | null;
+  /** What is still owed on an accepted agreement; null when none is open. */
+  outstanding: number | null;
+};
+
+/** A field-visit request the farmer has made to a shop. */
+export type AiAppVisit = {
+  shop: string;
+  status: string;
+  requestedAt: number | null;
+};
+
 export type AiAppData = {
   weather?: AiAppWeather | null;
   dealers?: AiAppDealer[];
+  /** Live listings near the farmer, matched against what they just asked. */
+  products?: AiAppProduct[];
   market?: AiAppRate[];
   /** The approved advice already shown on Home, for "what is around me". */
   advisories?: AiAppAdvisory[];
@@ -258,6 +307,16 @@ export type AiAppData = {
   stage?: string | null;
   district?: string | null;
   place?: string | null;
+  /**
+   * The farmer's point, so server-side modules (the area feed, the soil layer)
+   * can be read for the place they are standing in rather than the saved one.
+   */
+  point?: GeoPoint | null;
+  radiusKm?: number | null;
+  /** The farmer's own credit requests, so "how much do I owe?" is answerable. */
+  credit?: AiAppCredit[];
+  /** Field visits asked of a shop, and whether the shop answered. */
+  visits?: AiAppVisit[];
   now?: number;
 };
 

@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useAiCredits } from '@/aiagent/AiCreditsProvider';
 import { diagnosePhoto, respond, type AgentDeps, type AgentReply } from '@/aiagent/agent';
+import { useCredit } from '@/credit/CreditProvider';
 import { append, createState, hydrate, serialise, turnId, type AssistantState } from '@/assistant/store';
 import { AnswerSources } from '@/components/AnswerSources';
 import { ImageCropDialog } from '@/components/ImageCropDialog';
@@ -22,6 +23,7 @@ import { compressImage } from '@/chat/compressImage';
 import { Button } from '@/components/ui/button';
 import { dealerNameKey } from '@/data/dealers';
 import { useInsights } from '@/insights/InsightProvider';
+import { useVisits } from '@/visits/VisitProvider';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { LOCALE_REGISTRY, type Locale } from '@/i18n/locales';
@@ -29,12 +31,20 @@ import { formatMoney, formatNumber, formatRelativeTime, intlLocale } from '@/i18
 import { useLocation } from '@/location/LocationProvider';
 import type { Verdict } from '@/scan/analyze';
 import { useServices } from '@/services/registry';
+import { distanceKmBetween } from '@/shop/geo';
+import { useShopApi } from '@/shop/ShopApiProvider';
 import { ownerFor, usePersistentDocument } from '@/services/persistence';
 import { useSession } from '@/session/SessionProvider';
 import { useSpeech } from '@/speech/SpeechProvider';
 import { recordingSupported, startRecording, type Recording } from '@/speech/record';
 import { urduHalf } from '@/speech/urdu';
-import { isRateQuotable, rateRange, type AiAnswer } from '@/services/types';
+import {
+  isRateQuotable,
+  rateRange,
+  type AiAnswer,
+  type AiAppDealer,
+  type AiAppProduct,
+} from '@/services/types';
 
 /**
  * The assistant, as a conversation.
@@ -81,6 +91,17 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
   const services = useServices();
   const location = useLocation();
   const insights = useInsights();
+  /* The two other workflows the farmer talks about, read from their own stores so
+     the answer and the screen cannot disagree about what is owed or pending. */
+  const creditBook = useCredit();
+  const visitBook = useVisits();
+  /*
+   * The shop network itself, which is the only source that carries a counter's
+   * phone number. The marketplace read the assistant used to receive held names
+   * and distances, so "nearest dealer ka number?" could only be answered with "I
+   * do not have a number" — while the Shop tab was showing one.
+   */
+  const shopApi = useShopApi();
   const speech = useSpeech();
   const { account } = useSession();
 
@@ -143,7 +164,7 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
     if (element) element.scrollTop = element.scrollHeight;
   }, [turns.length, thinking]);
 
-  /** Everything the router may read, read from the live services at call time. */
+  /** Everything the assistant may read, read from the live services at call time. */
   const deps = (): AgentDeps => ({
     ask: (question, context) => services.ai.ask(question, context),
     diagnose: (imageRef, context) => services.ai.diagnose(imageRef, context),
@@ -176,13 +197,23 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
      * A failed service simply leaves that reading out; the prompt then says the
      * app does not have it, and nothing is invented to take its place.
      */
-    appData: async () => {
+    appData: async (question) => {
       const point = location.activePoint;
+      const origin = location.dealerOrigin ?? point;
       const crop = insights.primary;
-      const [weather, dealers, market] = await Promise.allSettled([
+      const [weather, dealers, market, products] = await Promise.allSettled([
         services.weather.current({ lat: point.lat, lon: point.lon }),
-        services.dealer.search({ radiusKm: location.radiusKm, origin: location.dealerOrigin ?? point }),
+        services.dealer.search({ radiusKm: location.radiusKm, origin }),
         services.market.rates(),
+        /*
+         * The shops' own shelves, searched with the farmer's words.
+         *
+         * "Urea kahan milega?" and "is there Tilt nearby?" are questions about
+         * stock, and a shop list cannot answer them. This is the same product
+         * search the Shop tab's search page runs, over the nearest shops, so the
+         * answer names the counter, the price and the stock the listing holds.
+         */
+        services.dealer.searchProducts({ radiusKm: location.radiusKm, origin, query: question }),
       ]);
 
       const reading =
@@ -201,17 +232,81 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
             }
           : null;
 
-      const shops =
-        dealers.status === 'fulfilled' && dealers.value.status !== 'failing'
-          ? dealers.value.data.slice(0, 6).map((dealer) => {
-              const key = dealerNameKey(dealer.id);
-              return {
-                name: key ? t(key as MessageKey) : dealer.name,
-                distanceKm: dealer.distanceKm,
-                openNow: dealer.openNow === undefined ? null : dealer.openNow,
-                verified: dealer.verifiedAt !== null,
-              };
-            })
+      /*
+       * One shop list, merged from the two places a shop exists.
+       *
+       * The Shop tab already merges them (the platform is authoritative for the
+       * name and the number; the marketplace for verification and opening hours),
+       * and the assistant must read the same rows the farmer can see. Keyed by
+       * name because the two systems mint different ids for the same counter.
+       */
+      const byName = new Map<string, AiAppDealer>();
+      const addShop = (row: AiAppDealer) => {
+        const key = row.name.trim().toLowerCase();
+        if (!key) return;
+        const existing = byName.get(key);
+        byName.set(key, {
+          name: row.name,
+          distanceKm: row.distanceKm ?? existing?.distanceKm ?? null,
+          openNow: row.openNow ?? existing?.openNow ?? null,
+          verified: row.verified || (existing?.verified ?? false),
+          phone: row.phone ?? existing?.phone ?? null,
+          address: row.address ?? existing?.address ?? null,
+        });
+      };
+
+      for (const shop of shopApi.shops) {
+        addShop({
+          name: shop.name,
+          distanceKm:
+            shop.latitude !== null && shop.longitude !== null
+              ? Number(
+                  distanceKmBetween(point, { lat: shop.latitude, lon: shop.longitude }).toFixed(1),
+                )
+              : null,
+          openNow: null,
+          verified: false,
+          phone: shop.phone,
+          address: shop.locationLabel ?? shop.city,
+        });
+      }
+
+      if (dealers.status === 'fulfilled' && dealers.value.status !== 'failing') {
+        for (const dealer of dealers.value.data.slice(0, 8)) {
+          const key = dealerNameKey(dealer.id);
+          const name = key ? t(key as MessageKey) : dealer.name;
+          addShop({
+            name,
+            distanceKm: dealer.distanceKm,
+            openNow: dealer.openNow === undefined ? null : dealer.openNow,
+            verified: dealer.verifiedAt !== null,
+            phone: byName.get(name.trim().toLowerCase())?.phone ?? null,
+            address: null,
+          });
+        }
+      }
+
+      const shops = [...byName.values()]
+        .sort((a, b) => (a.distanceKm ?? Number.POSITIVE_INFINITY) - (b.distanceKm ?? Number.POSITIVE_INFINITY))
+        .slice(0, 8);
+
+      /* What those shops have actually listed, nearest first. A price or a stock
+         count is quoted only as the shop sent it; NULL stays NULL. */
+      const listings: AiAppProduct[] =
+        products.status === 'fulfilled' && products.value.status !== 'failing'
+          ? products.value.data.slice(0, 8).map((hit) => ({
+              name: hit.product.name,
+              brand: hit.product.brand,
+              category: hit.product.category,
+              packSize: hit.product.packSize,
+              price: hit.product.unitPrice,
+              currency: hit.product.currency,
+              inStock: hit.product.inStock,
+              availableQty: hit.product.availableQty,
+              shop: hit.dealerName,
+              distanceKm: hit.distanceKm,
+              phone: byName.get(hit.dealerName.trim().toLowerCase())?.phone ?? null,
+            }))
           : [];
 
       const rates =
@@ -231,7 +326,31 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
       return {
         weather: reading,
         dealers: shops,
+        products: listings,
         market: rates,
+        point,
+        radiusKm: location.radiusKm,
+        credit: creditBook.data.requests.slice(-4).map((entry) => {
+          const terms = entry.terms[entry.terms.length - 1];
+          const agreement = creditBook.data.agreements.find((row) => row.requestId === entry.id);
+          return {
+            shop: t(entry.dealerKey),
+            product: t(entry.productKey),
+            status: entry.status,
+            amount: terms ? terms.amount : null,
+            fee: terms ? terms.fee : null,
+            due: terms ? t(terms.dueKey) : null,
+            outstanding: agreement ? creditBook.outstandingOf(agreement) : null,
+          };
+        }),
+        visits: visitBook.requests.slice(-4).map((entry) => {
+          const key = dealerNameKey(entry.dealerKey);
+          return {
+            shop: key ? t(key) : entry.dealerKey,
+            status: entry.status,
+            requestedAt: entry.createdAt,
+          };
+        }),
         advisories: insights.personalized.slice(0, 4).map((row) => ({
           title: locale === 'ur' && row.titleUr ? row.titleUr : row.title,
           body: locale === 'ur' && row.bodyUr ? row.bodyUr : row.body,
@@ -875,7 +994,10 @@ function AssistantTurnBubble({
           </>
         )}
 
-        <div className="mt-2 flex items-center justify-between gap-2">
+        {/* The answer and its source. No standing disclaimer under it: a farmer
+            who asks a question wants the answer, and a sentence repeated under
+            every reply is read once and skipped for ever afterwards. */}
+        <div className="mt-2">
           <button
             type="button"
             onClick={onSpeak}
@@ -889,7 +1011,6 @@ function AssistantTurnBubble({
             )}
             {speaking ? t('assist.stop') : t('assist.listen')}
           </button>
-          <span className="text-caption text-muted-foreground">{t('agent.notExpert')}</span>
         </div>
       </div>
     </div>
@@ -1194,9 +1315,6 @@ function LiveReply({ outcome }: { outcome: Live }) {
         <p className="mb-1.5 text-caption font-medium text-brand">{t('scan.answer.retrieval')}</p>
       ) : null}
       <p className="whitespace-pre-line text-body-sm leading-relaxed">{answer.text}</p>
-      <p className="mt-2 text-caption text-muted-foreground">
-        {answer.generation === 'model' ? t('scan.answer.model') : t('agent.confidence', { pct: answer.confidence })}
-      </p>
       {answer.caveats.map((caveat) => (
         <p key={caveat} className="mt-1.5 text-caption text-muted-foreground">
           {caveat}
