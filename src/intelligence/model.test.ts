@@ -114,7 +114,7 @@ describe('model provider reliability', () => {
     expect(reply.ok).toBe(false);
     expect(reply.ok === false && reply.detail).toContain('high demand');
     // The primary and every configured fallback were each tried once.
-    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(fetch).toHaveBeenCalledTimes(6);
   });
 
   it('does not retry a deterministic 4xx', async () => {
