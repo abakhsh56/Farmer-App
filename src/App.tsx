@@ -495,6 +495,7 @@ function Shell() {
               setView('locationSearch');
             }}
             onOpenCommunity={() => setTab('community')}
+            onOpenChat={openThread}
           />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'dealers' ? (

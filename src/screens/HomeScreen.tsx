@@ -13,6 +13,8 @@ import { SectionLabel } from '@/components/SectionLabel';
 import { CropCard, NotificationBell } from '@/components/insights/Insights';
 import { useCredit } from '@/credit/CreditProvider';
 import { shopsHoldingCredit } from '@/credit/store';
+import { summariseShopCredit } from '@/shop/creditSummary';
+import { useShopApi } from '@/shop/ShopApiProvider';
 import { useLocale } from '@/i18n/LocaleProvider';
 import {
   formatMoney,
@@ -63,15 +65,20 @@ export function HomeScreen({
   onOpenLocationSearch,
   onOpenCommunity,
   onOpenWeather,
+  onOpenChat,
 }: {
   onScan: () => void;
   onOpenProfile: () => void;
   onOpenLocationSearch: () => void;
   onOpenCommunity: () => void;
   onOpenWeather: () => void;
+  /** Opens a conversation — the way into a credit offer the shop has made. */
+  onOpenChat: (shopId: string) => void;
 }) {
   const { t, locale, tIn } = useLocale();
   const credit = useCredit();
+  /* The farmer's credit at his shops, which is where a request actually goes. */
+  const shopApi = useShopApi();
   const { account, requestIdentity } = useSession();
   /*
    * The header says the farmer's own name once there is one, and says plainly
@@ -352,6 +359,21 @@ export function HomeScreen({
   const shops = shopsHoldingCredit(credit.data);
   const waiting = credit.awaiting[0];
 
+  /*
+   * The shop network's half of the balance.
+   *
+   * This card used to read only the credit book this phone writes, while the app's
+   * credit is asked for in the conversation and recorded by the shop — so a farmer
+   * with an agreed ₹5,00,000 at his counter saw ₹0 here and "No credit taken yet".
+   * The two sources are summed rather than one replacing the other: the local book
+   * holds requests made through the credit screen, and the shop holds the ones made
+   * in chat, and neither is a copy of the other.
+   */
+  const shopCredit = summariseShopCredit(shopApi.threads);
+  const shopWaiting = shopCredit.waiting[0];
+  const totalOutstanding = outstanding + shopCredit.outstanding;
+  const creditShops = shops.length + shopCredit.creditors.length;
+
   return (
     <div className="flex flex-col gap-3 px-4 pt-4 pb-4">
       <header className="flex items-center gap-2.5">
@@ -631,11 +653,11 @@ export function HomeScreen({
           <SectionLabel>{t('credit.title')}</SectionLabel>
 
           <p className="mt-2 font-serif text-figure lining-nums tabular-nums">
-            {formatMoney(outstanding, locale, t)}
+            {formatMoney(totalOutstanding, locale, t)}
           </p>
           <p className="mt-1 text-label text-muted-foreground">
-            {shops.length > 0
-              ? t('credit.home.shops', { count: shops.length })
+            {creditShops > 0
+              ? t('credit.home.shops', { count: creditShops })
               : t('credit.home.none')}
           </p>
 
@@ -665,6 +687,26 @@ export function HomeScreen({
               <AlertTriangle className="size-4 shrink-0 text-amber-700 dark:text-amber-100" aria-hidden />
               <span className="flex-1 text-label leading-snug text-amber-900 dark:text-amber-100">
                 {t('credit.home.answer')}
+              </span>
+              <ChevronRight className="size-4 shrink-0 text-amber-700 rtl:rotate-180 dark:text-amber-100" aria-hidden />
+            </button>
+          ) : shopWaiting ? (
+            /*
+              An offer the shop has put on the table. Its answer is in the
+              conversation it was made in — accepting it there is the consent — so
+              this row opens that conversation rather than a screen with no such
+              request in it.
+            */
+            <button
+              type="button"
+              onClick={() => onOpenChat(shopWaiting.shopId)}
+              className="mt-3 flex w-full items-center gap-2 rounded-md bg-amber-50 px-3 py-2.5 text-start dark:bg-amber-500/20"
+            >
+              <AlertTriangle className="size-4 shrink-0 text-amber-700 dark:text-amber-100" aria-hidden />
+              <span className="flex-1 text-label leading-snug text-amber-900 dark:text-amber-100">
+                {t('credit.home.shopAnswer', {
+                  amount: formatMoney(shopWaiting.amount, locale, t),
+                })}
               </span>
               <ChevronRight className="size-4 shrink-0 text-amber-700 rtl:rotate-180 dark:text-amber-100" aria-hidden />
             </button>
