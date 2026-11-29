@@ -151,7 +151,9 @@ describe('model provider reliability', () => {
   });
 
   it('aborts a timed-out attempt and reports unreachable', async () => {
-    stubEnv({ AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'test' });
+    // A one-model chain, so the assertion is about the timeout and not about
+    // how many fallbacks happen to be configured.
+    stubEnv({ AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'test', GEMINI_FALLBACK_MODELS: 'gemini-3.8-flash' });
     const fetch = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
       init.signal?.addEventListener('abort', () => {
         const error = new Error('aborted');

@@ -102,6 +102,8 @@ type CallFailure = {
   detail: string;
   status?: number;
   retryAfterMs?: number;
+  /** The attempt was aborted by our own per-attempt cap. */
+  timedOut?: boolean;
 };
 
 type CallReply = { ok: true; text: string } | CallFailure;
@@ -473,14 +475,18 @@ export async function complete(
       } catch (error) {
         const name = error instanceof Error ? error.name : '';
         const message = error instanceof Error ? error.message : 'unknown error';
+        const timedOut = name === 'AbortError' || /abort/i.test(message);
         last = {
           ok: false,
           reason: 'unreachable',
-          detail: name === 'AbortError' || /abort/i.test(message)
+          detail: timedOut
             ? 'The model did not answer in time.'
             : 'The model could not be reached.',
+          timedOut,
         };
-        if (modelAttempts >= maxAttempts) break;
+        // A model that runs past its cap is behaving like a model that is not
+        // serving; the next one may answer inside the remaining budget.
+        if (timedOut || modelAttempts >= maxAttempts) break;
       } finally {
         clearTimeout(timer);
       }
@@ -507,6 +513,7 @@ export async function complete(
 /** True when another model in the chain is worth trying instead of retrying this one. */
 function switchable(failure: CallFailure): boolean {
   if (failure.reason === 'rate_limited') return true;
+  if (failure.timedOut) return true;
   if (failure.reason !== 'unreachable' || failure.status === undefined) return false;
   return failure.status === 404 || failure.status === 429 || failure.status === 503;
 }
