@@ -43,7 +43,7 @@ import {
   type KnowledgeHit,
 } from '../_shared/knowledge.ts';
 import { complete, modelConfigured, parseJsonObject, providerStatus } from '../_shared/model.ts';
-import { appContextBlock } from '../_shared/appContext.ts';
+import { appContextBlock, hasProductListings } from '../_shared/appContext.ts';
 import { loadAppKnowledge, type AppKnowledge } from '../_shared/appKnowledge.ts';
 import {
   boundedKnowledgeHits,
@@ -279,6 +279,23 @@ function historyBlock(context: AiContext): string {
     : '';
 }
 
+/**
+ * The shop rules, shared by both prompt paths.
+ *
+ * "Mery nazdeek kun sa dealer h" was answered with "I do not have information
+ * about any dealers near you" while the Shop tab was showing one, because the
+ * rows the model received held no number and the prompt never said what a shop
+ * row is for. These sentences are that instruction: the rows are this farmer's
+ * own dealer network, they may be quoted, and their absence is the only reason
+ * to say the app does not have a shop.
+ */
+const SHOP_RULES: readonly string[] = [
+  '· A "Shops in the app for this area" block may follow. Those are real shops from this farmer\'s own dealer network, with the distance measured from their location and the phone number the shop published. When the farmer asks for a dealer, a shop, "near me", an address or a number, answer from that block: name the shop, say how far it is, and give the phone number exactly as written.',
+  '· A "Product listings the shops near this farmer have sent" block may follow. When the farmer asks where to buy something, whether a shop has a product, or what it costs, answer from those listings: name the shop, its distance, the price and the stock exactly as listed. A listing with "no price reported" has no price — do not supply one.',
+  '· If the shop block lists shops but none carries the product asked for, say that none of the listed shops has listed that product, and name the nearest shop anyway. Never say you have no dealer or shop information while shops are listed.',
+  '· If no shop block appears at all, say the app has no shop on record for this area and suggest widening the radius in the Shop tab — do not invent a shop, a number, a distance or a price.',
+];
+
 function systemPrompt(
   context: AiContext,
   hits: KnowledgeHit[],
@@ -327,6 +344,7 @@ function systemPrompt(
     '· Use farmer context only to choose among the entries; never invent or assume a crop, location, interest or history.',
     '· An "App data" block may follow. It is this farmer\'s own records from other parts of the app (their local area feed and soil). Use it to answer questions the numbered entries do not cover, quote only what it contains, and do not present a community report or a modelled soil layer as published guidance.',
     '· A recommendation is a suggestion, not a verified fact. Do not present an inference as confirmed.',
+    ...SHOP_RULES,
     '· The question may be a follow-up ("iss ka", "uska", "aur phir", "what about that"). The recent conversation below names its topic: answer about that topic, and never switch to a different pest, disease or advisory.',
     '· If none of the entries below is about the conversation topic, do not answer about a different one: reply only "مجھے معلوم نہیں" in the Urdu section and "I do not know" in the English one.',
     '',
@@ -383,7 +401,7 @@ function generalPrompt(
     'If you do not know, write "مجھے معلوم نہیں" in the Urdu section and "I do not know" in the English one. Do not guess.',
     'Never give a pesticide dose, product name, brand or active ingredient. Never state a local weather reading or a price that is not in the live readings below.',
     'The question may be a follow-up ("iss ka", "uska", "aur phir", "what about that"); the recent conversation below names its topic, so continue that topic instead of starting a new one.',
-    'If the farmer asks for a shop\'s phone number and the live readings list none, name the nearest shop they do list and say the app has no number for it. Never invent a number.',
+    ...SHOP_RULES,
     'For a medical, legal or financial emergency, say briefly that it needs a qualified person and stop.',
     '',
     `Confirmed crop: ${context.cropCode ?? 'unknown'} (stage: ${context.cropStage ?? 'unknown'})`,
@@ -617,7 +635,16 @@ async function handleAsk(body: Record<string, unknown>, caller: AuthedCaller): P
    * model is the reader now: it decides what the sentence is about, and the
    * guards below still stop it inventing a dose, a brand or a local reading.
    */
-  if (!relevant || hits.length === 0) {
+  /*
+   * A question the shops answered belongs on the conversational path.
+   *
+   * "Urea kahan milega?" may also match a published entry about urea, and the
+   * grounded prompt would then demand a bracket citation for an answer whose real
+   * evidence is a shop's own listing. The client only returns listings that match
+   * the farmer's words, so a non-empty list is the query stating its own intent —
+   * no word list is consulted.
+   */
+  if (!relevant || hits.length === 0 || hasProductListings(effective.appData)) {
     /*
      * No published entry matched. With a model configured the assistant now
      * answers as a general assistant instead of refusing: greetings, "why does

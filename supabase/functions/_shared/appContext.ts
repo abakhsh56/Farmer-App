@@ -50,6 +50,19 @@ function age(observedAt: number | null, now: number): string {
 }
 
 /**
+ * Does this request carry shop listings matched to the question?
+ *
+ * The client searches the nearest shops' shelves with the farmer's own words, so
+ * a non-empty list is the data itself saying "this question is about stock". The
+ * gateway uses that to answer conversationally: a published-entry prompt would
+ * force a citation for a question whose answer is a price in a shop.
+ */
+export function hasProductListings(value: unknown): boolean {
+  const data = record(value);
+  return Array.isArray(data?.products) && data.products.length > 0;
+}
+
+/**
  * The block, or an empty string when the device sent nothing usable.
  *
  * `now` comes from the request when supplied so that a test can freeze it;
@@ -81,19 +94,78 @@ export function appContextBlock(value: unknown, now = Date.now()): string {
   if (crop) lines.push(`Crop on the farmer's list: ${crop}${stage ? ` (${stage})` : ''}`);
   if (place || district) lines.push(`Place: ${[place, district].filter(Boolean).join(', ')}`);
 
-  const dealers = Array.isArray(data.dealers) ? data.dealers.slice(0, 6) : [];
+  /*
+   * The shops, with the number the counter is reached on.
+   *
+   * A shop used to be rendered only when it carried a distance, which dropped
+   * every shop the dealer platform knows without coordinates — and the number, the
+   * one fact a farmer most often asks for, was never sent at all. Both are here
+   * now, and neither is ever made up: no distance means no distance is printed,
+   * and a shop with no number is listed without one.
+   */
+  const dealers = Array.isArray(data.dealers) ? data.dealers.slice(0, 8) : [];
   const dealerLines: string[] = [];
   for (const raw of dealers) {
     const dealer = record(raw);
     const name = text(dealer?.name, 120);
+    if (!name) continue;
     const distance = num(dealer?.distanceKm);
-    if (!name || distance === null) continue;
     const open = bool(dealer?.openNow);
-    dealerLines.push(
-      `${name} (${distance.toFixed(1)} km${open === true ? ', open now' : open === false ? ', closed' : ''}${dealer?.verified === true ? ', verified' : ''})`,
+    const phone = text(dealer?.phone, 40);
+    const address = text(dealer?.address, 120);
+    const parts = [
+      distance !== null ? `${distance.toFixed(1)} km` : null,
+      open === true ? 'open now' : open === false ? 'closed' : null,
+      dealer?.verified === true ? 'verified' : null,
+      phone ? `phone ${phone}` : 'no phone listed',
+      address,
+    ].filter((part): part is string => Boolean(part));
+    dealerLines.push(parts.length > 0 ? `${name} (${parts.join(', ')})` : name);
+  }
+  if (dealerLines.length > 0) lines.push(`Shops in the app for this area: ${dealerLines.join('; ')}`);
+
+  /*
+   * What those shops have listed, matched to the question.
+   *
+   * "Who has urea near me?" is a stock question, and a shop list cannot answer it.
+   * The rows come from the shops' own product projection, so a price, a pack size
+   * and a stock count are quoted exactly as the shop sent them — and a NULL price
+   * is printed as "no price reported", never as zero.
+   */
+  const products = Array.isArray(data.products) ? data.products.slice(0, 8) : [];
+  const productLines: string[] = [];
+  for (const raw of products) {
+    const item = record(raw);
+    const name = text(item?.name, 140);
+    const shop = text(item?.shop, 120);
+    if (!name || !shop) continue;
+    const brand = text(item?.brand, 80);
+    const category = text(item?.category, 60);
+    const pack = text(item?.packSize, 40);
+    const price = num(item?.price);
+    const currency = text(item?.currency, 10) ?? 'Rs';
+    const qty = num(item?.availableQty);
+    const stock = bool(item?.inStock);
+    const distance = num(item?.distanceKm);
+    const phone = text(item?.phone, 40);
+    productLines.push(
+      [
+        `${name}${brand ? ` (${brand})` : ''}${category ? `, ${category}` : ''}${pack ? `, ${pack}` : ''} at ${shop}`,
+        distance !== null ? `${distance.toFixed(1)} km` : null,
+        price !== null ? `${currency} ${price}` : 'no price reported',
+        stock === true ? `in stock${qty !== null ? ` (${qty})` : ''}` : stock === false ? 'out of stock' : 'stock unknown',
+        phone ? `shop phone ${phone}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
     );
   }
-  if (dealerLines.length > 0) lines.push(`Shops the app found: ${dealerLines.join('; ')}`);
+  if (productLines.length > 0) {
+    lines.push(
+      'Product listings the shops near this farmer have sent, matched to the question:',
+      ...productLines.map((line) => `· ${line}`),
+    );
+  }
 
   const market = Array.isArray(data.market) ? data.market.slice(0, 6) : [];
   const marketLines: string[] = [];

@@ -228,9 +228,37 @@ export type AiAppWeather = {
 
 export type AiAppDealer = {
   name: string;
-  distanceKm: number;
+  /** Null when the shop has no published coordinates. */
+  distanceKm: number | null;
   openNow: boolean | null;
   verified: boolean;
+  /**
+   * The number the counter is reached on, exactly as the shop network holds it.
+   *
+   * "Which shop, and what is its number?" is the most common shop question, and
+   * it used to be unanswerable: the dealer rows the assistant received carried a
+   * name and a distance and nothing to call. A number travels only when a source
+   * actually has one — an absent number is never filled in.
+   */
+  phone?: string | null;
+  /** The shop's own address or area label, when it publishes one. */
+  address?: string | null;
+};
+
+/** One product, in the shop that lists it — the answer to "who has urea near me?". */
+export type AiAppProduct = {
+  name: string;
+  brand: string | null;
+  category: string | null;
+  packSize: string | null;
+  /** The shop's own asking price; null when the shop has not quoted one. */
+  price: number | null;
+  currency: string | null;
+  inStock: boolean | null;
+  availableQty: number | null;
+  shop: string;
+  distanceKm: number | null;
+  phone?: string | null;
 };
 
 export type AiAppRate = {
@@ -270,6 +298,8 @@ export type AiAppVisit = {
 export type AiAppData = {
   weather?: AiAppWeather | null;
   dealers?: AiAppDealer[];
+  /** Live listings near the farmer, matched against what they just asked. */
+  products?: AiAppProduct[];
   market?: AiAppRate[];
   /** The approved advice already shown on Home, for "what is around me". */
   advisories?: AiAppAdvisory[];
