@@ -52,6 +52,24 @@ async function openSettings() {
   return screen.findByRole('dialog', {}, READY);
 }
 
+/**
+ * The range the screen is working from, read from the control that owns it.
+ *
+ * The count line that used to state it above the list — "5 dealers within 10 km" —
+ * was removed with the other unreferenced info lines, so the number is asserted
+ * where it now lives: the radius control the sheet presses, which is the same value
+ * the search is run with.
+ */
+async function radiusInSettings(): Promise<string> {
+  const sheet = await openSettings();
+  const pressed = within(sheet)
+    .getAllByRole('button', { pressed: true })
+    .map((button) => button.textContent?.trim() ?? '')
+    .find((label) => / km$/.test(label));
+  await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+  return pressed ?? '';
+}
+
 /** Opens the location page from the filter and picks a place. */
 async function chooseArea(name: string) {
   await userEvent.click(screen.getByRole('button', { name: 'Search settings' }));
@@ -86,8 +104,15 @@ describe('a guest and their location', () => {
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
 
-    // A guest is not blocked from the passive experience: the search still answers.
-    expect(screen.getByText(/dealers within 10 km/)).toBeInTheDocument();
+    /*
+     * A guest is not blocked from the passive experience: the search still answers.
+     * The shops are the answer now that the count line is gone, so the rows are what
+     * this asserts.
+     */
+    await userEvent.click(screen.getByRole('tab', { name: 'Dealers' }));
+    expect(
+      (await screen.findAllByRole('button', { name: /^Chat with / }, READY)).length,
+    ).toBeGreaterThan(0);
   });
 
   it('keeps a chosen area for a guest, with no account asked for', async () => {
@@ -132,13 +157,12 @@ describe('the search range', () => {
     const first = render(<App />);
     await openDealers();
 
-    expect(await screen.findByText(/dealers within 10 km/, {}, READY)).toBeInTheDocument();
+    expect(await radiusInSettings()).toBe('10 km');
 
     await userEvent.click(screen.getByRole('button', { name: 'Search settings' }));
     await userEvent.click(await screen.findByRole('button', { name: '25 km' }, READY));
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
 
-    expect(await screen.findByText(/dealers within 25 km/, {}, READY)).toBeInTheDocument();
     expect(localStorage.getItem('agri-shop.radius')).toBe('25');
 
     // A restart: the range belongs to the farmer, not to the session.
@@ -146,7 +170,7 @@ describe('the search range', () => {
     render(<App />);
     await openDealers();
 
-    expect(await screen.findByText(/dealers within 25 km/, {}, READY)).toBeInTheDocument();
+    expect(await radiusInSettings()).toBe('25 km');
   });
 
   /**
@@ -168,13 +192,13 @@ describe('the search range', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Search settings' }));
     await userEvent.click(await screen.findByRole('button', { name: '25 km' }, READY));
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(await screen.findByText(/dealers within 25 km/, {}, READY)).toBeInTheDocument();
+    expect(localStorage.getItem('agri-shop.radius')).toBe('25');
 
     // The restart is where the saved record used to win.
     first.unmount();
     render(<App />);
     await openDealers();
 
-    expect(await screen.findByText(/dealers within 25 km/, {}, READY)).toBeInTheDocument();
+    expect(await radiusInSettings()).toBe('25 km');
   });
 });
