@@ -24,8 +24,9 @@ import { initialsOf } from '@/lib/initials';
 import { useCommunity } from '@/community/CommunityProvider';
 import { ME, PLACES, type TopicId } from '@/data/community';
 import { useInsights } from '@/insights/InsightProvider';
-import { useWeather } from '@/services/hooks';
+import { useForecast, useHourlyWeather, useWeather } from '@/services/hooks';
 import { isWeatherStale, isWeatherUsable } from '@/services/types';
+import { buildAdvisories } from '@/intel/advisory';
 import { useSession } from '@/session/SessionProvider';
 import { useSpeech } from '@/speech/SpeechProvider';
 import { LOCALE_REGISTRY } from '@/i18n/locales';
@@ -95,6 +96,17 @@ export function HomeScreen({
    */
   const location = useLocation();
   const weather = useWeather(location.activePoint);
+  const hourly = useHourlyWeather(location.activePoint);
+  const forecast = useForecast(location.activePoint, 1);
+  /* Read here rather than further down: the advisory needs the crop's stage, and
+     the spoken advice needs the advisory. One order, no second fetch. */
+  const insights = useInsights();
+  const crop = insights.primary;
+  /* The newest active pest report for the farmer's main crop. The advisory engine
+     ranks it; it never invents one. */
+  const pestAlert = crop
+    ? insights.forCrop(crop.id).find((entry) => entry.kind === 'pest')
+    : undefined;
   const reading = weather.sourced;
   const weatherUsable = reading !== null && isWeatherUsable(reading);
   /*
@@ -116,6 +128,25 @@ export function HomeScreen({
    * spoken from the same values the card prints, so what is heard and what is
    * seen cannot be two different mornings.
    */
+  /*
+   * The two lines are computed here, once, from the same reading the card shows.
+   * No item is produced from a paused or missing reading; the crop-stage and the
+   * neutral summary are the only things that survive without weather.
+   */
+  const advisoryItems = buildAdvisories({
+    now,
+    current: reading && weatherUsable ? reading.data : null,
+    hours: hourly.data,
+    days: forecast.data,
+    source: reading?.sourceLabel ?? hourly.sourced?.sourceLabel ?? forecast.sourced?.sourceLabel ?? '',
+    observedAt: reading?.observedAt ?? hourly.sourced?.observedAt ?? now,
+    weatherPaused: !weatherUsable || readingStale,
+    ...(crop ? { crop: { label: t(crop.nameKey), stage: t(crop.stageKey) } } : {}),
+    ...(pestAlert
+      ? { pest: { source: t(pestAlert.sourceKey), observedAt: pestAlert.createdAt } }
+      : {}),
+  });
+
   const speech = useSpeech();
   const speechTag = LOCALE_REGISTRY.ur.tag;
   const listening = speech.speaking === 'weather';
@@ -137,8 +168,10 @@ export function HomeScreen({
             : reading.data.windKph > 0
               ? tIn('ur', 'weather.windValue', { speed: Math.round(reading.data.windKph) })
               : tIn('ur', 'weather.wind'),
-          tIn('ur', 'weather.spray'),
-          tIn('ur', 'weather.rain'),
+          ...advisoryItems.map(
+            (advisory) =>
+              `${tIn('ur', advisory.titleKey, advisory.values)}. ${tIn('ur', advisory.bodyKey, advisory.values)}`,
+          ),
         ]
           .filter((part): part is string => Boolean(part))
           .join('. ')
@@ -175,9 +208,7 @@ export function HomeScreen({
    * a handful at most. Every row carries where it came from and how old it is —
    * an alert with no provenance is a rumour with a nice font.
    */
-  const insights = useInsights();
   const community = useCommunity();
-  const crop = insights.primary;
   const cropTopic = crop ? (crop.nameKey.replace('crop.', '') as TopicId) : null;
 
   const adviceRows = crop
@@ -421,8 +452,26 @@ export function HomeScreen({
           ) : null}
         </div>
 
+        {/*
+          The card's own shape while the reading is on its way.
+
+          A line of grey text on a dark card read as "there is no weather" — the
+          one screen a farmer opens first looked empty every morning. These blocks
+          hold the temperature's place instead, so the card fills in rather than
+          starting blank.
+        */}
         {weather.status === 'loading' ? (
-          <p className="mt-3 text-body-sm text-white/70">{t('weather.loading')}</p>
+          <div role="status" aria-live="polite" className="mt-3 flex items-center gap-3">
+            <span
+              aria-hidden
+              className="size-9 shrink-0 animate-pulse rounded-full bg-white/20"
+            />
+            <span aria-hidden className="flex flex-col gap-2">
+              <span className="block h-8 w-20 animate-pulse rounded-md bg-white/20" />
+              <span className="block h-3 w-36 animate-pulse rounded-full bg-white/15" />
+            </span>
+            <span className="sr-only">{t('weather.loading')}</span>
+          </div>
         ) : null}
 
         {reading !== null && reading.data.tempC !== null ? (
@@ -479,8 +528,21 @@ export function HomeScreen({
               Urdu rather than to English (`resolveMessage`), which is the right
               order for a farmer in Punjab or Sindh.
             */}
-            <p className="text-lead">{t('weather.spray')}</p>
-            <p className="mt-1 text-body-sm leading-relaxed text-white/75">{t('weather.rain')}</p>
+            {advisoryItems.map((advisory, index) => (
+              <div key={advisory.id} className={index === 0 ? '' : 'mt-2.5'}>
+                <p className="text-lead leading-snug">{t(advisory.titleKey, advisory.values)}</p>
+                <p className="mt-0.5 text-body-sm leading-relaxed text-white/75">
+                  {t(advisory.bodyKey, advisory.values)}
+                </p>
+                {/* Evidence, on every item: which source, and how old. */}
+                <p className="mt-1 text-caption text-white/60">
+                  {t('advisory.source', {
+                    source: advisory.source || t('source.weather'),
+                    age: formatRelativeTime(advisory.observedAt, now, t),
+                  })}
+                </p>
+              </div>
+            ))}
           </div>
         ) : (
           /*

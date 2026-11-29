@@ -1,5 +1,6 @@
 import { ImageOff, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useImageViewer } from '@/components/ImageViewer';
 import type { ChatImage } from '@/data/chat';
 import { useLocale } from '@/i18n/LocaleProvider';
 
@@ -33,6 +34,7 @@ export function PhotoBubble({
   onDiscard?: () => void;
 }) {
   const { t } = useLocale();
+  const openImage = useImageViewer().open;
   const [url, setUrl] = useState<string | null>(image.url);
   const [failed, setFailed] = useState(false);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
@@ -90,16 +92,25 @@ export function PhotoBubble({
     <div className="flex min-w-40 flex-col gap-1.5">
       <div className="relative overflow-hidden rounded-md bg-muted" style={{ maxWidth: 240 }}>
         {shown ? (
-          <img
-            src={shown}
-            alt={t('chat.photo.label')}
-            className={`block h-auto w-full object-cover ${sending ? 'opacity-70' : ''}`}
-            style={
-              image.width && image.height
-                ? { aspectRatio: `${image.width} / ${image.height}`, maxWidth: 240 }
-                : undefined
-            }
-          />
+          /* Tapping the photo opens it full-screen, like every other picture in
+             the app — the bubble is a preview, not the resolution. */
+          <button
+            type="button"
+            onClick={() => openImage(shown, t('chat.photo.label'))}
+            aria-label={t('image.view')}
+            className="block w-full"
+          >
+            <img
+              src={shown}
+              alt={t('chat.photo.label')}
+              className={`block h-auto w-full object-cover ${sending ? 'opacity-70' : ''}`}
+              style={
+                image.width && image.height
+                  ? { aspectRatio: `${image.width} / ${image.height}`, maxWidth: 240 }
+                  : undefined
+              }
+            />
+          </button>
         ) : (
           <div className="grid h-28 w-40 place-items-center text-muted-foreground">
             <ImageOff className="size-5" aria-hidden />

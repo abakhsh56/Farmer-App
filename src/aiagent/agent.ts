@@ -31,6 +31,7 @@
 
 import type {
   AiAnswer,
+  AiAppData,
   AiContext,
   AiScanResult,
   DealerSummary,
@@ -51,6 +52,17 @@ export type AgentDeps = {
   /** The farmer's language, passed to the knowledge assistant. */
   language: string;
   cropCode?: string;
+  /** Recent turns, so "what about after that?" has something to refer to. */
+  history?: Array<{ role: 'farmer' | 'assistant'; text: string }>;
+  /**
+   * The live readings the screens are showing right now.
+   *
+   * The assistant is not a router: weather, prices, shops and advisories travel
+   * with every question so the model can answer any wording from the same data.
+   * Optional because a caller without services (a test, a photo diagnosis) has
+   * nothing to attach.
+   */
+  appData?: () => Promise<AiAppData | undefined>;
 };
 
 export type AgentReply =
@@ -74,78 +86,35 @@ export type AgentReply =
   | { kind: 'scan'; result: AiScanResult }
   | { kind: 'failed'; message: string };
 
-const WEATHER = /weather|rain|temperature|forecast|humid|wind|بارش|موسم|درجہ حرارت|ہوا|گرمی|سردی/i;
-const DEALER = /dealer|shop|store|dukan|سٹور|دکان|ڈیلر|دکاندار|nearby|قریب/i;
-const MARKET = /rate|price|mandi|بھاؤ|منڈی|قیمت|نرخ|بازار بھاؤ/i;
-const RADIUS = /(\d+(?:\.\d+)?)\s*(?:km|kms|kilometer|kilometre|kilometers|kilometres|کلومیٹر)/i;
-
-/** The radius a sentence names, clamped to what the product allows. */
-export function parseRadius(question: string, fallback: number): number {
-  const match = RADIUS.exec(question);
-  if (!match) return fallback;
-  const value = Number(match[1]);
-  if (!Number.isFinite(value) || value <= 0) return fallback;
-  return Math.min(100, Math.max(1, value));
-}
-
-/** Which source a question belongs to. Exported so the route is testable. */
-export type AgentIntent = 'weather' | 'dealers' | 'market' | 'knowledge';
-
-export function route(question: string): AgentIntent {
-  const text = question.trim();
-  /* Weather first: "will it rain before I spray" is a weather question even though
-     it mentions spraying, and answering it from the spray bulletin alone would
-     drop the part the farmer actually asked. */
-  if (WEATHER.test(text)) return 'weather';
-  /* A radius is only ever attached to a shop question, so naming one is enough. */
-  if (DEALER.test(text) || RADIUS.test(text)) return 'dealers';
-  if (MARKET.test(text)) return 'market';
-  return 'knowledge';
-}
-
+/*
+ * Latin-script Urdu is how a farmer actually types: "aaj mausam kaisa hai" is
+ * a weather question, and routing only the Urdu script for mausam sent it to
+ * the general assistant instead of the weather service. The transliterations
+ * are kept here for the same reason the Urdu ones are — the sentence decides
+ * the source, not the keyboard layout.
+ */
 /**
- * Ask the assistant, and route the question to the service that owns the answer.
+ * One conversation, one model.
  *
- * Every branch returns the source it used, so the screen can say where a number
- * came from. A provider that could not be reached is reported as a reading that
- * failed rather than as an answer — the screen shows the same "not available"
- * line the weather card would.
+ * The keyword router that used to live here is gone on purpose. It sent any
+ * sentence containing "rain" to the weather card and anything it did not
+ * recognise to "not covered", so a real question like "barish ke baad bimari
+ * kyun lagti hai" was answered with today's temperature and "thrips q lagti h"
+ * was refused. The farmer's wording is not a schema.
+ *
+ * Every message now goes to our own gateway. The live readings the screens hold
+ * are attached to the question, so the model can answer any wording from the
+ * same data — and this app still owns the data, the prompt and the key.
  */
 export async function respond(question: string, deps: AgentDeps): Promise<AgentReply> {
-  const intent = route(question);
-
   try {
-    if (intent === 'weather') {
-      const reading = await deps.weather();
-      return { kind: 'weather', reading };
-    }
-
-    if (intent === 'dealers') {
-      const radiusKm = parseRadius(question, deps.radiusKm);
-      const found = await deps.dealers(radiusKm);
-      return {
-        kind: 'dealers',
-        radiusKm,
-        dealers: found.data,
-        source: found.sourceLabel,
-        observedAt: found.observedAt,
-        failed: found.status === 'failing' || found.error !== undefined,
-      };
-    }
-
-    if (intent === 'market') {
-      const rates = await deps.market();
-      return {
-        kind: 'market',
-        rates: rates.data,
-        source: rates.sourceLabel,
-        observedAt: rates.observedAt,
-        failed: rates.status === 'failing' || rates.error !== undefined,
-      };
-    }
-
+    /* A failed reading must not fail the conversation: the model is told what is
+       missing and answers around it, which is better than a broken assistant. */
+    const appData = deps.appData ? await deps.appData() : undefined;
     const answer = await deps.ask(question, {
       ...(deps.cropCode ? { cropCode: deps.cropCode } : {}),
+      ...(deps.history && deps.history.length > 0 ? { history: deps.history } : {}),
+      ...(appData ? { appData } : {}),
       language: deps.language,
     });
     return { kind: 'answer', answer };

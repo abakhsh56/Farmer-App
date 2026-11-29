@@ -22,6 +22,17 @@ export const AGRICULTURE_SIGNALS = [
   'yield', 'mandi', 'price', 'market', 'weather', 'rain', 'livestock', 'cattle',
   'animal', 'buffalo', 'goat', 'گندم', 'کپاس', 'چاول', 'مکئی', 'کھاد',
   'پانی', 'بیج', 'مٹی', 'فصل', 'کیڑا', 'بیماری', 'منڈی', 'بارش', 'موسم',
+  /*
+   * Pest and disease names are agriculture signals in their own right. A farmer
+   * who types "thrips q lagti h" or "sundi" is asking about their crop even
+   * though the sentence contains no crop word, and without this list the
+   * context block (crop, stage, district) was withheld from exactly the
+   * questions that need it most.
+   */
+  'thrips', 'aphid', 'jassid', 'whitefly', 'mite', 'mealybug', 'bollworm',
+  'armyworm', 'cutworm', 'locust', 'rust', 'blight', 'wilt', 'mildew', 'smut',
+  'mosaic', 'tospovirus', 'nematode', 'تھرپس', 'سفید مکھی', 'جوں', 'تیلہ',
+  'زنگ', 'جھلس', 'پھپھوندی', 'سڑاند', 'کھودنے والا', 'ٹڈی',
 ];
 
 export type ContextClient = {

@@ -1,5 +1,8 @@
-import { lazy, Suspense, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { AppTabBar, type TabKey } from '@/components/AppTabBar';
+import { ImagePreviewProvider } from '@/components/ImageViewer';
+import { onNotificationScreen } from '@/lib/notificationScreen';
 import { Toaster } from '@/components/ui/sonner';
 import { ChatProvider, useChat } from '@/chat/ChatProvider';
 import { CommunityProvider } from '@/community/CommunityProvider';
@@ -31,6 +34,7 @@ import { ScanScreen } from '@/screens/ScanScreen';
 import { DealerDetailScreen } from '@/screens/DealerDetailScreen';
 import { ProductDetailScreen } from '@/screens/ProductDetailScreen';
 import { WeatherScreen } from '@/screens/WeatherScreen';
+import { NotificationsScreen } from '@/screens/NotificationsScreen';
 import { ShopJoinDialog } from '@/shop/ShopJoinDialog';
 import { ShopApiProvider, useShopApi } from '@/shop/ShopApiProvider';
 import { useShopJoin } from '@/shop/useShopJoin';
@@ -56,6 +60,7 @@ const ReviewScreen = lazy(() =>
  */
 type View =
   | 'tabs'
+  | 'notifications'
   | 'profile'
   | 'interests'
   | 'alerts'
@@ -158,7 +163,12 @@ export function App({ services }: { services?: Services } = {}) {
                       */}
                       <SpeechProvider>
                         <AiCreditsProvider>
-                          <Shell />
+                          {/* One photo viewer for the whole app: a shop cover, a
+                              product picture and a chat attachment all open the
+                              same way, wherever they were tapped. */}
+                          <ImagePreviewProvider>
+                            <Shell />
+                          </ImagePreviewProvider>
                         </AiCreditsProvider>
                       </SpeechProvider>
                     </ChatProvider>
@@ -235,6 +245,51 @@ function Shell() {
     setTab('chat');
   });
 
+  /*
+   * The phone's Back button.
+   *
+   * In the browser the history stack does this for us; in the installed APK there
+   * is no history, so Android delivers `backButton` to the WebView and, with no
+   * listener, the default is to close the app — which is the reported bug: Back did
+   * nothing visible and the farmer had to reach for the chevron at the top. This
+   * walks the app's own stack instead: close the open detail, leave the pushed
+   * screen, close the conversation, return to Home, and only then leave the app.
+   */
+  const backRef = useRef<() => void>(() => undefined);
+  backRef.current = () => {
+    if (details.length > 0) {
+      setDetails((stack) => stack.slice(0, -1));
+      return;
+    }
+    if (view !== 'tabs') {
+      setView('tabs');
+      return;
+    }
+    if (tab === 'chat' && chat.openThreadKey !== null) {
+      chat.closeThread();
+      return;
+    }
+    if (tab !== 'home') {
+      setTab('home');
+      return;
+    }
+    void import('@capacitor/app').then(({ App }) => App.exitApp());
+  };
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let remove: (() => void) | undefined;
+    void import('@capacitor/app').then(({ App }) =>
+      App.addListener('backButton', () => backRef.current()).then((listener) => {
+        remove = () => void listener.remove();
+      }),
+    );
+    return () => remove?.();
+  }, []);
+
+  /* The bell's sheet asks for the full list; the shell is what can open a screen. */
+  useEffect(() => onNotificationScreen(() => setView('notifications')), []);
+
   /**
    * Opening a conversation from a dealer row, the chat list or the Scan result
    * lands on Chat with it already open — the same destination, whichever door the
@@ -305,6 +360,12 @@ function Shell() {
      */
     <div className="fixed inset-0 mx-auto flex w-full max-w-[430px] flex-col overflow-hidden bg-background text-foreground">
       <main className="min-h-0 flex-1 overflow-y-auto">
+        {/* Every notification, grouped by when it arrived. Pushed from the bell's
+            sheet, whose heading is the door to it. */}
+        {view === 'notifications' ? (
+          <NotificationsScreen onBack={() => setView('tabs')} />
+        ) : null}
+
         {view === 'profile' ? (
           <ProfileScreen
             onBack={() => setView('tabs')}
@@ -477,7 +538,13 @@ function Shell() {
       {/* The assistant is the one tab that takes the whole screen: a conversation
           with a tab bar under the composer reads as a form. Back returns to the
           tab it was opened from, so nothing needs the bar to be escapable. */}
-      {view === 'tabs' && detail === null && tab !== 'assistant' ? (
+      {/* The assistant and an open conversation both take the whole screen: a bar
+          under a composer is a form, and a conversation with a shop is somewhere
+          the farmer goes to write, not somewhere to switch tabs. */}
+      {view === 'tabs' &&
+      detail === null &&
+      tab !== 'assistant' &&
+      !(tab === 'chat' && chat.openThreadKey !== null) ? (
         <AppTabBar
           value={tab}
           onChange={(next) => {

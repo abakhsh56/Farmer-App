@@ -16,6 +16,16 @@ function response(body: unknown, status = 200, headers: Record<string, string> =
   } as Response;
 }
 
+function failing(body: unknown, status: number) {
+  return {
+    ok: false,
+    status,
+    headers: { get: () => null },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
 function geminiText(text: string, status = 200) {
   return response(
     {
@@ -60,12 +70,14 @@ describe('model provider reliability', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('retries a 5xx response', async () => {
+  it('uses a fallback model when the primary is not serving', async () => {
     stubEnv({ AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'test' });
     const fetch = vi
       .fn()
-      .mockResolvedValueOnce(response({}, 503))
-      .mockResolvedValueOnce(geminiText('after retry'));
+      .mockResolvedValueOnce(
+        failing({ error: { message: 'This model is currently experiencing high demand.' } }, 503),
+      )
+      .mockResolvedValueOnce(geminiText('after fallback'));
     vi.stubGlobal('fetch', fetch);
 
     const reply = await complete([{ role: 'user', content: 'q' }], {
@@ -74,12 +86,38 @@ describe('model provider reliability', () => {
       timeoutMs: 1000,
       attemptTimeoutMs: 100,
     });
-    expect(reply).toMatchObject({ ok: true, text: 'after retry', attempts: 2 });
+    expect(reply).toMatchObject({
+      ok: true,
+      text: 'after fallback',
+      model: 'gemini-3.6-flash',
+      attempts: 2,
+    });
+    expect(String(fetch.mock.calls[1]?.[0])).toContain('gemini-3.6-flash');
+  });
+
+  it('reports the provider message when every model in the chain refuses', async () => {
+    stubEnv({ AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'test' });
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(
+        failing({ error: { message: 'This model is currently experiencing high demand.' } }, 503),
+      );
+    vi.stubGlobal('fetch', fetch);
+
+    const reply = await complete([{ role: 'user', content: 'q' }], {
+      maxAttempts: 1,
+      timeoutMs: 2000,
+      attemptTimeoutMs: 100,
+    });
+    expect(reply.ok).toBe(false);
+    expect(reply.ok === false && reply.detail).toContain('high demand');
+    // The primary and every configured fallback were each tried once.
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('does not retry a deterministic 4xx', async () => {
     stubEnv({ AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'test' });
-    const fetch = vi.fn().mockResolvedValue(response({}, 400));
+    const fetch = vi.fn().mockResolvedValue(failing({}, 400));
     vi.stubGlobal('fetch', fetch);
 
     const reply = await complete([{ role: 'user', content: 'q' }], {

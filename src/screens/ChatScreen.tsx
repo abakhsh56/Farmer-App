@@ -13,6 +13,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { EmptyState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
 import { useChat } from '@/chat/ChatProvider';
@@ -90,6 +91,9 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
   const recorder = useVoiceRecorder();
   const recorderMessage = useRecorderFailureText(recorder.failure);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  /* The photo being framed. Nothing is uploaded until the farmer has framed what he
+     means to show the shop, and the frame is what gets compressed and sent. */
+  const [crop, setCrop] = useState<{ file: File; mimeType: string } | null>(null);
   /* Why the last line typed here did not reach the shop. Kept until a send works,
      because the draft is kept too: the farmer should not have to remember it. */
   const [sendError, setSendError] = useState<string | null>(null);
@@ -357,10 +361,16 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
       sendRecording(recording);
     };
 
-    /* A photo is prepared on this phone before it is offered to the shop: a farmer
-       on 2G should learn that a 9 MB photo is too large without paying to upload it,
-       and a 6 MB photo is shrunk to 400 KB so the label still reads and the send
-       takes seconds. */
+    /*
+     * A photo is framed, then prepared on this phone, then offered to the shop.
+     *
+     * The order is the point. A 12-megapixel capture is mostly background, and the
+     * part that answers the question is the label or the leaf — so the farmer crops
+     * to it first, the app shrinks what is left to 400 KB, and a farmer on 2G uploads
+     * a picture that arrives in seconds instead of minutes. The size check happens
+     * before the camera roll is opened, so a photo the shop will refuse is refused
+     * here rather than after paying to upload it.
+     */
     const sendPhoto = (file: File) => {
       const mimeType = imageMimeTypeFor(file);
       if (!mimeType) {
@@ -372,10 +382,15 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
         return;
       }
       setPhotoError(null);
+      setCrop({ file, mimeType });
+    };
+
+    /** The framed photo: compressed, then sent. */
+    const uploadPhoto = (picked: File | Blob, mimeType: string) => {
       requestIdentity(() => {
         void (async () => {
           if (!(await ensureConnected())) return;
-          const compressed = await compressImage(file, { mimeType });
+          const compressed = await compressImage(picked, { mimeType });
           /* Compression is best effort. If the platform could not encode, the
              original is all there is — and it is sent only if it was small enough. */
           if (compressed.blob.size > IMAGE_TARGET_BYTES && compressed.compressed) {
@@ -795,6 +810,26 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
 
         {/* The way out of a conversation that cannot be written in yet. */}
         {connecting ? <ShopConnectSheet onClose={() => setConnecting(false)} /> : null}
+
+        {/* Framing the picture before it is sent, the way every phone's messenger
+            does it: drag to place, zoom, send the frame. */}
+        {crop ? (
+          <ImageCropDialog
+            file={crop.file}
+            onCancel={() => setCrop(null)}
+            onConfirm={(blob) => {
+              const { mimeType } = crop;
+              setCrop(null);
+              uploadPhoto(blob, blob.type || mimeType);
+            }}
+            /* The original, compressed but unframed. */
+            onSkip={() => {
+              const { file, mimeType } = crop;
+              setCrop(null);
+              uploadPhoto(file, mimeType);
+            }}
+          />
+        ) : null}
       </div>
     );
   }

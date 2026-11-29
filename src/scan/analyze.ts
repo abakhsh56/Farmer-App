@@ -45,6 +45,11 @@ const AGRICULTURE = [
   'بوائی', 'کپاس', 'گندم', 'مکئی', 'چاول', 'فصل', 'پودا', 'پتہ', 'کیڑا', 'سنڈی',
   'سپرے', 'کھاد', 'یوریا', 'پانی', 'موسم', 'بارش', 'منڈی', 'بھاؤ', 'بیج', 'مٹی',
   'بیماری', 'دوا',
+  /* Pest names are their own agricultural signal: "thrips q lagti h" is a crop
+     question even though it names no crop. */
+  'thrips', 'aphid', 'jassid', 'whitefly', 'mite', 'mealybug', 'armyworm',
+  'locust', 'rust', 'blight', 'wilt', 'mildew', 'smut', 'nematode',
+  'تھرپس', 'سفید مکھی', 'جوں', 'تیلہ', 'زنگ', 'جھلس', 'پھپھوندی', 'ٹڈی',
 ];
 
 const OFF_DOMAIN = [

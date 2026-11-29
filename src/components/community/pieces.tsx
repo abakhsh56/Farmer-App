@@ -10,6 +10,7 @@ import {
   type TopicId,
 } from '@/data/community';
 import { useLocale } from '@/i18n/LocaleProvider';
+import { useImageViewer } from '@/components/ImageViewer';
 import { formatRelativeTime } from '@/i18n/format';
 import { initialsOf } from '@/lib/initials';
 
@@ -125,6 +126,7 @@ export function usePostMeta() {
  */
 export function MediaBlock({ attachment }: { attachment: Attachment }) {
   const { t } = useLocale();
+  const openImage = useImageViewer().open;
 
   if (attachment.placeholder) {
     return (
@@ -145,11 +147,18 @@ export function MediaBlock({ attachment }: { attachment: Attachment }) {
 
   if (attachment.kind === 'image') {
     return (
-      <img
-        src={attachment.url}
-        alt={t('community.photoAlt')}
-        className="mt-2.5 h-40 w-full rounded-md object-cover"
-      />
+      <button
+        type="button"
+        onClick={() => openImage(attachment.url as string, t('community.photoAlt'))}
+        aria-label={t('image.view')}
+        className="mt-2.5 block w-full overflow-hidden rounded-md"
+      >
+        <img
+          src={attachment.url}
+          alt={t('community.photoAlt')}
+          className="h-40 w-full object-cover"
+        />
+      </button>
     );
   }
 

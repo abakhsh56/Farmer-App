@@ -172,3 +172,17 @@ export function retrievalText(
   const body = language === 'ur' ? top.bodyUr : top.body;
   return `${title}\n\n${body}`;
 }
+
+/**
+ * The same excerpt in both languages.
+ *
+ * The app's answers are bilingual even when the model is unavailable, so a
+ * retrieval fallback is not suddenly English-only for a farmer who asked in
+ * Urdu (or Urdu-only for the interface left in English). The excerpt is still
+ * the published text — nothing is translated by a machine on the fly.
+ */
+export function retrievalTextBilingual(hits: KnowledgeHit[]): string | null {
+  const top = hits[0];
+  if (!top) return null;
+  return `اردو: ${top.titleUr}\n\n${top.bodyUr}\n\nEnglish: ${top.title}\n\n${top.body}`;
+}

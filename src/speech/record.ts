@@ -14,6 +14,16 @@
  * costs nothing until the farmer presses, and it never keeps the microphone open
  * after the sentence.
  *
+ * **Two hosts, tried in order.** `/api/transcribe` is the same-origin serverless
+ * function, which answers on a Vercel deployment and on `vite` with the function
+ * running. It does *not* exist in the installed APK or on the static site, where
+ * `/api/transcribe` is answered by the SPA fallback — and that was the reported
+ * bug: the farmer pressed the microphone, the app said it was listening, and the
+ * words never came back. So the app's own voice Worker (which already serves the
+ * Urdu speech) is asked second, at `/transcribe`, and the first host that answers
+ * is remembered for the session. `VITE_TRANSCRIBE_ENDPOINT` still overrides the
+ * first one for a deployment that hosts the function elsewhere.
+ *
  * The contract is one utterance, like the recogniser it replaces: press to start,
  * press to stop, or let the twelve-second cap stop it. Continuous listening is not
  * offered — a microphone that keeps recording is a microphone that records the
@@ -34,6 +44,8 @@ export type Recording = {
 export type StartRecording = {
   onText: (said: string) => void;
   onFailure: (reason: MicrophoneFailure) => void;
+  /** Called the moment the recording is handed to the server, so the screen can say what it is doing. */
+  onTranscribing?: () => void;
   /** Always called, after the words or the failure — the button's listening state. */
   onEnd: () => void;
   /** Longest one utterance may run. */
@@ -41,7 +53,25 @@ export type StartRecording = {
 };
 
 /** Where the transcription lives. Overridable, so a deployment can host it elsewhere. */
-const ENDPOINT = ((import.meta.env.VITE_TRANSCRIBE_ENDPOINT as string | undefined) ?? '/api/transcribe').trim();
+const PRIMARY = (
+  (import.meta.env.VITE_TRANSCRIBE_ENDPOINT as string | undefined) ?? '/api/transcribe'
+).trim();
+
+/**
+ * The app's own voice Worker. It carries the Urdu speech already, so it is the one
+ * host that is reachable from the APK, the static site and the dev server alike.
+ * Adding `/transcribe` there is what makes the microphone work everywhere rather
+ * than only on a Vercel deployment.
+ */
+const FALLBACK = 'https://farmer-voice-urdu-tts-d1zqij.freebuff.site/transcribe';
+
+/** The host that last answered, so a dead one is not paid for on every sentence. */
+let chosen: string | null = null;
+
+function endpoints(): string[] {
+  if (chosen) return [chosen];
+  return [...new Set([PRIMARY, FALLBACK].filter((url) => url.length > 0))];
+}
 
 /** Containers in the order browsers accept them. Opus in WebM is what Chrome writes. */
 const MIME_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
@@ -51,6 +81,9 @@ const LIMIT_MS = 12_000;
 
 /** Below this a recording is a tap on the phone, not speech. */
 const MIN_BYTES = 900;
+
+/** How long one transcription host may take before the next one is asked. */
+const TRANSCRIBE_TIMEOUT_MS = 25_000;
 
 /** Whether this device can record at all, so the control is only drawn when it can. */
 export function recordingSupported(): boolean {
@@ -80,18 +113,63 @@ function asBase64(blob: Blob): Promise<string> {
   });
 }
 
+/**
+ * One recording, transcribed by the first host that answers.
+ *
+ * A host that cannot answer is skipped rather than reported: the SPA fallback
+ * answers `/api/transcribe` with the app's own HTML and a `200`, which is why the
+ * content type is checked and not just the status. The last failure is what the
+ * caller reports, so a genuinely offline phone still says "could not be reached".
+ */
 async function transcribe(blob: Blob): Promise<string> {
   const audio = await asBase64(blob);
-  const response = await fetch(ENDPOINT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ audio, mimeType: blob.type || 'audio/webm', language: 'ur-PK' }),
-  });
+  let lastError: Error | null = null;
 
-  if (!response.ok) throw new Error(`The transcription endpoint answered ${response.status}.`);
+  for (const endpoint of endpoints()) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
 
-  const payload = (await response.json().catch(() => null)) as { text?: unknown } | null;
-  return typeof payload?.text === 'string' ? payload.text.trim() : '';
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audio,
+          mimeType: blob.type || 'audio/webm',
+          language: 'ur-PK',
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        lastError = new Error(`The transcription endpoint answered ${response.status}.`);
+        continue;
+      }
+
+      /* The app's own `index.html` is what a static host returns for a missing
+         function. It is not a transcript, so it is not read as one. */
+      const type = response.headers.get('content-type') ?? '';
+      if (!type.includes('json')) {
+        lastError = new Error('That host does not serve transcription.');
+        continue;
+      }
+
+      const payload = (await response.json().catch(() => null)) as { text?: unknown } | null;
+      const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+      chosen = endpoint;
+      return text;
+    } catch (failure) {
+      if (controller.signal.aborted) {
+        lastError = new Error('The transcription took too long.');
+        continue;
+      }
+      lastError = failure instanceof Error ? failure : new Error('The transcription failed.');
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  throw lastError ?? new Error('The transcription could not be reached.');
 }
 
 /**
@@ -104,6 +182,7 @@ async function transcribe(blob: Blob): Promise<string> {
 export function startRecording({
   onText,
   onFailure,
+  onTranscribing,
   onEnd,
   limitMs = LIMIT_MS,
 }: StartRecording): Recording | null {
@@ -118,11 +197,19 @@ export function startRecording({
   let timer: number | null = null;
   let finished = false;
 
+  const release = () => {
+    /* The microphone is handed back the moment recording stops, not after the
+       transcript: an upload is seconds of network, and a recording dot that stays
+       lit through it reads as a phone that is still listening. */
+    stream?.getTracks().forEach((track) => track.stop());
+    stream = null;
+  };
+
   const finish = () => {
     if (finished) return;
     finished = true;
     if (timer !== null) window.clearTimeout(timer);
-    stream?.getTracks().forEach((track) => track.stop());
+    release();
     onEnd();
   };
 
@@ -136,7 +223,18 @@ export function startRecording({
   };
 
   void navigator.mediaDevices
-    .getUserMedia({ audio: true })
+    .getUserMedia({
+      /* Speech in a field: one channel, the phone's own noise handling, and no
+         automatic gain fighting a tractor. Defaults were picking up room rumble
+         and clipping the voice, which is how "nothing was heard" happened with a
+         perfectly good microphone. */
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    })
     .then((granted) => {
       stream = granted;
       const type = mimeTypeFor();
@@ -149,12 +247,14 @@ export function startRecording({
 
       recorder.onstop = () => {
         const blob = new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' });
+        release();
         if (blob.size < MIN_BYTES) {
           onFailure('empty');
           finish();
           return;
         }
 
+        onTranscribing?.();
         void transcribe(blob)
           .then((said) => {
             if (said.length > 0) onText(said);
@@ -164,7 +264,10 @@ export function startRecording({
           .finally(finish);
       };
 
-      recorder.start();
+      /* A timeslice rather than one buffer at the end: on some Android WebViews the
+         final `dataavailable` never fires on stop, and the recording came back
+         empty. Chunks every quarter second mean a stop always has audio to send. */
+      recorder.start(250);
       timer = window.setTimeout(stop, limitMs);
     })
     .catch((failure: unknown) => {

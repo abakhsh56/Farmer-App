@@ -160,7 +160,8 @@ describe('App', () => {
 
     /* The advice appears only once a usable reading has arrived: advice without a
        reading behind it is the state this screen exists to avoid. */
-    expect(await screen.findByText('Best time to spray: 6 to 9 AM', {}, READY)).toBeInTheDocument();
+    /* The window is computed from the reading, so the hour is not fixed text. */
+    expect(await screen.findByText(/Best time to spray: /, {}, READY)).toBeInTheDocument();
     /* And in one language only. The card used to print the same sentence in the
        other script underneath; the absence is asserted rather than assumed, so
        the change cannot silently come back. */
@@ -423,7 +424,7 @@ describe('assistant', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'AI credits today' }));
     expect(
-      await screen.findByText('A question costs 1 · a photo costs 5', {}, READY),
+      await screen.findByText('A question costs 5 · a photo costs 5', {}, READY),
     ).toBeInTheDocument();
     expect(screen.getByText(/Allowance returns after/)).toBeInTheDocument();
 
@@ -469,7 +470,12 @@ describe('assistant', () => {
     expect(
       await screen.findByText('Scout the field first, then treat only if you find the pest.'),
     ).toBeInTheDocument();
-    expect(ask).toHaveBeenCalledWith('How do I treat bollworm?', { language: 'en' });
+    /* The farmer's reply is Urdu by rule, whatever the interface is set to, and
+       the app's live readings travel with the question. */
+    expect(ask).toHaveBeenCalledWith(
+      'How do I treat bollworm?',
+      expect.objectContaining({ language: 'ur', appData: expect.any(Object) }),
+    );
   });
 
   /**
@@ -542,11 +548,14 @@ describe('assistant', () => {
   });
 
   /**
-   * The live call failing must not read as the assistant having nothing to say.
-   * The deterministic gate still answers, and the screen says which of the two
-   * spoke — that sentence is the difference between degraded and broken.
+   * A failed call is a failed call, not a content refusal.
+   *
+   * It used to fall back to the offline domain gate, so a transport error was
+   * shown as "I can only help with farming" — the farmer read that as the app
+   * refusing their question. The screen now names the failure and keeps the
+   * question they wrote.
    */
-  it('falls back to the offline gate when the assistant cannot be reached', async () => {
+  it('says the assistant could not be reached instead of refusing the question', async () => {
     let rejectAsk: ((error: Error) => void) | null = null;
     const ask = vi.fn(
       () =>
@@ -575,10 +584,9 @@ describe('assistant', () => {
       rejectAsk?.(new Error('offline'));
     });
 
-    expect(
-      await screen.findByText('The live assistant could not be reached. This is the offline guidance.'),
-    ).toBeInTheDocument();
-    expect(screen.getByText('I can only help with farming')).toBeInTheDocument();
+    expect(await screen.findByText('That could not be answered')).toBeInTheDocument();
+    expect(screen.getByText('offline')).toBeInTheDocument();
+    expect(screen.getByText('Who will win the cricket match tonight?')).toBeInTheDocument();
   });
 
   /**
@@ -590,17 +598,15 @@ describe('assistant', () => {
     const open = render(<App />);
 
     const box = await openAssistant();
-    await userEvent.type(box, 'What is the weather like today?');
+    await userEvent.type(box, 'How do I control pink bollworm in cotton?');
     await userEvent.click(screen.getByRole('button', { name: 'Send' }));
-    expect(
-      await screen.findByText(/Right now it is|The weather could not be read/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Pink bollworm is managed/)).toBeInTheDocument();
 
     open.unmount();
     render(<App />);
     await userEvent.click(screen.getByRole('button', { name: 'Assistant' }));
 
-    expect(screen.getByText('What is the weather like today?')).toBeInTheDocument();
+    expect(screen.getByText('How do I control pink bollworm in cotton?')).toBeInTheDocument();
   });
 
   it('answers in Urdu, right to left, when the app is in Urdu', async () => {

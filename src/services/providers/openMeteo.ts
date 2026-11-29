@@ -27,6 +27,7 @@ import type {
   GeoPoint,
   Sourced,
   WeatherDay,
+  WeatherHour,
   WeatherNow,
   WeatherProvider,
 } from '../types';
@@ -106,6 +107,7 @@ const CURRENT_FIELDS = [
   'wind_speed_10m',
   'precipitation',
   'weather_code',
+  'dew_point_2m',
 ].join(',');
 
 const DAILY_FIELDS = [
@@ -163,17 +165,21 @@ export class OpenMeteoWeatherProvider implements WeatherProvider {
   ) {}
 
   /** The URL, exposed so a test can assert the request rather than the reply. */
-  url(point: GeoPoint, query: string): string {
+  url(point: GeoPoint, query: string, timezone = 'GMT'): string {
     const params = new URLSearchParams({
       latitude: String(point.lat),
       longitude: String(point.lon),
-      timezone: 'GMT',
+      timezone,
     });
     return `${this.endpoint}?${params.toString()}&${query}`;
   }
 
-  private async get(point: GeoPoint, query: string): Promise<Record<string, unknown>> {
-    const response = await this.fetchImpl(this.url(point, query));
+  private async get(
+    point: GeoPoint,
+    query: string,
+    timezone = 'GMT',
+  ): Promise<Record<string, unknown>> {
+    const response = await this.fetchImpl(this.url(point, query, timezone));
     if (!response.ok) {
       throw new Error(`Open-Meteo answered ${response.status}.`);
     }
@@ -209,6 +215,7 @@ export class OpenMeteoWeatherProvider implements WeatherProvider {
              locale without a key still shows a sentence rather than a code. */
           conditionText: condition?.text ?? null,
           conditionKey: condition?.key,
+          dewPointC: num(current.dew_point_2m),
         },
         sourceLabel: this.name,
         observedAt,
@@ -226,6 +233,82 @@ export class OpenMeteoWeatherProvider implements WeatherProvider {
     } catch (error) {
       return {
         data: emptyWeatherNow(),
+        sourceLabel: this.name,
+        observedAt: fetchedAt,
+        fetchedAt,
+        freshness: 'unavailable',
+        status: 'failing',
+        error: error instanceof Error ? error.message : 'Open-Meteo could not be reached.',
+      };
+    }
+  }
+
+  /**
+   * The next day, hour by hour.
+   *
+   * Requested in Pakistan Standard Time, because "6 to 9 AM" on the card must be
+   * the farmer's morning and not UTC's. The vendor answers without an offset, so
+   * it is attached here rather than left to the device's clock — a phone set to
+   * another timezone still reads its own field's hours.
+   */
+  async hourly(point: GeoPoint, hours = 24): Promise<Sourced<WeatherHour[]>> {
+    const fetchedAt = this.now();
+    const wanted = Math.max(6, Math.min(Math.trunc(hours), 48));
+    try {
+      const body = await this.get(
+        point,
+        'hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,precipitation_probability,dew_point_2m,weather_code' +
+          '&forecast_days=2',
+        /* One timezone, set in `url`. Appending a second `timezone` here made
+           Open-Meteo answer 400 and left the advisory engine with no hours, which
+           is why the card always fell back to the dry summary. */
+        'Asia/Karachi',
+      );
+      const hourly = (body.hourly ?? {}) as Record<string, unknown>;
+      const times = Array.isArray(hourly.time) ? hourly.time : [];
+      const temps = Array.isArray(hourly.temperature_2m) ? hourly.temperature_2m : [];
+      const humidities = Array.isArray(hourly.relative_humidity_2m)
+        ? hourly.relative_humidity_2m
+        : [];
+      const winds = Array.isArray(hourly.wind_speed_10m) ? hourly.wind_speed_10m : [];
+      const rain = Array.isArray(hourly.precipitation) ? hourly.precipitation : [];
+      const chances = Array.isArray(hourly.precipitation_probability)
+        ? hourly.precipitation_probability
+        : [];
+      const dew = Array.isArray(hourly.dew_point_2m) ? hourly.dew_point_2m : [];
+      const codes = Array.isArray(hourly.weather_code) ? hourly.weather_code : [];
+
+      const out: WeatherHour[] = [];
+      for (let index = 0; index < times.length; index += 1) {
+        const stamp = times[index];
+        if (typeof stamp !== 'string') continue;
+        const at = Date.parse(`${stamp}:00+05:00`);
+        if (!Number.isFinite(at)) continue;
+        const code = num(codes[index]);
+        out.push({
+          at,
+          tempC: num(temps[index]),
+          humidityPct: num(humidities[index]),
+          windKph: num(winds[index]),
+          precipMm: num(rain[index]),
+          precipChancePct: num(chances[index]),
+          dewPointC: num(dew[index]),
+          conditionText: code === null ? null : (CONDITIONS[code]?.text ?? null),
+          conditionKey: code === null ? undefined : CONDITIONS[code]?.key,
+        });
+      }
+
+      return {
+        data: out.slice(0, wanted),
+        sourceLabel: this.name,
+        observedAt: fetchedAt,
+        fetchedAt,
+        freshness: 'fresh',
+        status: 'live',
+      };
+    } catch (error) {
+      return {
+        data: [],
         sourceLabel: this.name,
         observedAt: fetchedAt,
         fetchedAt,

@@ -464,6 +464,44 @@
   --animate-mic-pulse: mic-pulse 1.6s ease-out infinite;
 }
 
+/* The skeleton fill, used by the shared loading state. A slow wash of the canvas
+   colours, not a glare: the point is "a place is being held", not "look here". */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--color-cream-300) 20%,
+    var(--color-cream-150) 40%,
+    var(--color-cream-300) 60%
+  );
+  background-size: 300% 100%;
+  animation: skeleton-wash 1.6s ease-in-out infinite;
+}
+
+.dark .skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--color-ink-800) 20%,
+    var(--color-ink-700) 40%,
+    var(--color-ink-800) 60%
+  );
+  background-size: 300% 100%;
+}
+
+@keyframes skeleton-wash {
+  from {
+    background-position: 100% 50%;
+  }
+  to {
+    background-position: 0 50%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+}
+
 /* A message arriving: it rises into place instead of appearing, which is what
    makes a reply feel like an answer rather than a repaint. */
 @keyframes rise {
@@ -542,6 +580,10 @@
     .animate-fade,
     .animate-typing,
     .animate-mic-pulse {
+      animation: none;
+    }
+
+    .skeleton {
       animation: none;
     }
   }

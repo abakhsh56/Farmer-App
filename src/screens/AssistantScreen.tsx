@@ -16,20 +16,24 @@ import { useAiCredits } from '@/aiagent/AiCreditsProvider';
 import { diagnosePhoto, respond, type AgentDeps, type AgentReply } from '@/aiagent/agent';
 import { append, createState, hydrate, serialise, turnId, type AssistantState } from '@/assistant/store';
 import { AnswerSources } from '@/components/AnswerSources';
+import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { SectionLabel } from '@/components/SectionLabel';
+import { compressImage } from '@/chat/compressImage';
 import { Button } from '@/components/ui/button';
 import { dealerNameKey } from '@/data/dealers';
+import { useInsights } from '@/insights/InsightProvider';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { LOCALE_REGISTRY, type Locale } from '@/i18n/locales';
 import { formatMoney, formatNumber, formatRelativeTime, intlLocale } from '@/i18n/format';
 import { useLocation } from '@/location/LocationProvider';
-import { verdictFor, type Verdict } from '@/scan/analyze';
+import type { Verdict } from '@/scan/analyze';
 import { useServices } from '@/services/registry';
 import { ownerFor, usePersistentDocument } from '@/services/persistence';
 import { useSession } from '@/session/SessionProvider';
 import { useSpeech } from '@/speech/SpeechProvider';
 import { recordingSupported, startRecording, type Recording } from '@/speech/record';
+import { urduHalf } from '@/speech/urdu';
 import { isRateQuotable, rateRange, type AiAnswer } from '@/services/types';
 
 /**
@@ -76,6 +80,7 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
   const credits = useAiCredits();
   const services = useServices();
   const location = useLocation();
+  const insights = useInsights();
   const speech = useSpeech();
   const { account } = useSession();
 
@@ -106,6 +111,10 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
   const [thinking, setThinking] = useState(false);
   const [creditsOpen, setCreditsOpen] = useState(false);
   const [listening, setListening] = useState(false);
+  /* The recording is uploaded and transcribed: the button has stopped listening but
+     the words have not arrived yet, and that gap needs its own sentence. */
+  const [transcribing, setTranscribing] = useState(false);
+  const [crop, setCrop] = useState<File | null>(null);
   const recording = useRef<Recording | null>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const thread = useRef<HTMLDivElement>(null);
@@ -147,7 +156,94 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
       services.dealer.search({ radiusKm, origin: location.dealerOrigin ?? location.activePoint }),
     market: () => services.market.rates(),
     radiusKm: location.radiusKm,
-    language: locale,
+    /*
+     * Urdu, always.
+     *
+     * The farmer asks in Urdu and the answer is meant to be read (and heard) in
+     * Urdu even when the interface was left in English. The knowledge gateway
+     * uses this to choose the reply language; the app's own chrome still follows
+     * the language setting.
+     */
+    language: 'ur',
+    /* The last two exchanges, so a follow-up refers to the right crop and pest.
+       Only the farmer's words and the reply text travel, never the service rows. */
+    history: turns.slice(-4).map((turn) => ({ role: turn.role, text: turn.text })),
+    /*
+     * The same readings the screens are showing, attached to the question.
+     *
+     * This is what makes any wording answerable: the model does not need the
+     * sentence to contain the word "weather" or "rate" to answer about either.
+     * A failed service simply leaves that reading out; the prompt then says the
+     * app does not have it, and nothing is invented to take its place.
+     */
+    appData: async () => {
+      const point = location.activePoint;
+      const crop = insights.primary;
+      const [weather, dealers, market] = await Promise.allSettled([
+        services.weather.current({ lat: point.lat, lon: point.lon }),
+        services.dealer.search({ radiusKm: location.radiusKm, origin: location.dealerOrigin ?? point }),
+        services.market.rates(),
+      ]);
+
+      const reading =
+        weather.status === 'fulfilled' &&
+        weather.value.status !== 'failing' &&
+        weather.value.error === undefined
+          ? {
+              tempC: weather.value.data.tempC,
+              humidityPct: weather.value.data.humidityPct,
+              windKph: weather.value.data.windKph,
+              condition: weather.value.data.conditionKey
+                ? t(weather.value.data.conditionKey)
+                : weather.value.data.conditionText,
+              observedAt: weather.value.observedAt,
+              source: weather.value.sourceLabel,
+            }
+          : null;
+
+      const shops =
+        dealers.status === 'fulfilled' && dealers.value.status !== 'failing'
+          ? dealers.value.data.slice(0, 6).map((dealer) => {
+              const key = dealerNameKey(dealer.id);
+              return {
+                name: key ? t(key as MessageKey) : dealer.name,
+                distanceKm: dealer.distanceKm,
+                openNow: dealer.openNow === undefined ? null : dealer.openNow,
+                verified: dealer.verifiedAt !== null,
+              };
+            })
+          : [];
+
+      const rates =
+        market.status === 'fulfilled' && market.value.status !== 'failing'
+          ? market.value.data.slice(0, 6).map((rate) => {
+              const range = rateRange([rate]);
+              return {
+                name: rate.nameKey ? t(rate.nameKey) : rate.nameEn,
+                min: range?.min ?? null,
+                max: range?.max ?? null,
+                market: rate.marketName,
+                observedAt: new Date(rate.observedOn).getTime(),
+              };
+            })
+          : [];
+
+      return {
+        weather: reading,
+        dealers: shops,
+        market: rates,
+        advisories: insights.personalized.slice(0, 4).map((row) => ({
+          title: locale === 'ur' && row.titleUr ? row.titleUr : row.title,
+          body: locale === 'ur' && row.bodyUr ? row.bodyUr : row.body,
+          source: row.sourceLabel ?? row.source,
+          kind: row.kind,
+        })),
+        crop: crop ? t(crop.nameKey) : null,
+        stage: crop ? t(crop.stageKey) : null,
+        place: location.placeLabel || null,
+        now: Date.now(),
+      };
+    },
   });
 
   const push = (turn: Parameters<typeof append>[1]) => {
@@ -182,8 +278,13 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
      * two answered — that sentence is the difference between a degraded answer
      * and a broken app.
      */
-    const outcome: Live =
-      reply.kind === 'failed' ? { kind: 'local', verdict: verdictFor(question) } : { kind: 'reply', reply };
+    /*
+     * A failed call is reported as a failed call. It used to fall back to the
+     * offline domain gate, which turned "the assistant could not be reached"
+     * into "this is not covered by approved sources" — a content refusal for a
+     * transport problem, and the sentence the farmer saw as a broken chatbot.
+     */
+    const outcome: Live = { kind: 'reply', reply };
 
     const answered = { id: turnId(), at: Date.now(), role: 'assistant' as const, ...summarise(outcome, t, locale) };
     live.current.set(answered.id, outcome);
@@ -195,14 +296,25 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
    * A photo is a diagnosis, not a chat turn, and it costs what a diagnosis costs.
    * The same service the Crop check screen uses, reached from the conversation.
    */
-  const sendPhoto = async (file: File | undefined) => {
+  const sendPhoto = (file: File | undefined) => {
     if (!file || thinking) return;
+    /* Framed first, then paid for: a credit is spent on a diagnosis, not on
+       opening a crop dialog the farmer may close again. */
+    setCrop(file);
+  };
+
+  /** The framed photo, made smaller before it leaves the phone and then diagnosed. */
+  const diagnose = async (picked: Blob) => {
+    if (thinking) return;
     if (!credits.spend('scan')) {
       toast.error(t(credits.refusedReason('scan') ?? 'agent.credits.exhausted'));
       return;
     }
 
-    const url = URL.createObjectURL(file);
+    /* A 6 MB camera photo becomes 400 kB here, for the same reason the chat does it:
+       a farmer on 2G must not pay to upload detail no model needs. */
+    const photo = await compressImage(picked, { mimeType: 'image/jpeg', maxEdge: 1280 });
+    const url = URL.createObjectURL(photo.blob);
     objectUrls.current.push(url);
 
     const sent = {
@@ -210,7 +322,7 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
       at: Date.now(),
       role: 'farmer' as const,
       text: '',
-      photo: file.name,
+      photo: (picked as File).name ?? 'photo.jpg',
     };
     push(sent);
     setThinking(true);
@@ -242,6 +354,18 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
       return;
     }
 
+    /*
+     * The button answers the finger before the microphone does.
+     *
+     * `getUserMedia` on a phone is a permission check and a device start — measured
+     * at a few hundred milliseconds, and worse the first time. The button used to
+     * wait for that before it showed anything, so a press looked ignored and the
+     * farmer pressed again. Now "listening" is the press itself, and the recording
+     * ends it if the microphone never opened.
+     */
+    setTranscribing(false);
+    setListening(true);
+
     const started = startRecording({
       onText: (said) => setInput((current) => (current.length > 0 ? `${current} ${said}` : said)),
       onFailure: (reason) =>
@@ -254,11 +378,20 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
                 : 'voice.micFailed',
           ),
         ),
-      onEnd: () => setListening(false),
+      /* The words take a round trip. Saying so is what stops the farmer thinking
+         the app lost the sentence and recording it a second time. */
+      onTranscribing: () => {
+        setListening(false);
+        setTranscribing(true);
+      },
+      onEnd: () => {
+        setListening(false);
+        setTranscribing(false);
+      },
     });
 
     recording.current = started;
-    setListening(started !== null);
+    if (started === null) setListening(false);
   };
 
   const startOver = () => {
@@ -279,10 +412,20 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
       speech.stop();
       return;
     }
+    /*
+     * Read the Urdu half, not both halves.
+     *
+     * The answer is bilingual, but the voice is Urdu. Handing the English
+     * section to an Urdu voice does not say it in English — it pronounces
+     * English words as Urdu sounds, which is the one thing worse than silence.
+     * The numbers and source line are added only for a monolingual answer.
+     */
+    const combined = [turn.text, turn.detail].filter(Boolean).join('. ');
     speech.speak({
       id: turn.id,
-      text: [turn.text, turn.detail].filter(Boolean).join('. '),
-      lang: LOCALE_REGISTRY[locale].tag,
+      text: /english\s*:/i.test(turn.text) ? urduHalf(turn.text) : combined,
+      /* The answer is always read in Urdu, whatever language the chrome uses. */
+      lang: LOCALE_REGISTRY.ur.tag,
     });
   };
 
@@ -521,7 +664,13 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
                 void ask(input);
               }
             }}
-            placeholder={listening ? t('assist.listening') : t('agent.placeholder')}
+            placeholder={
+              transcribing
+                ? t('assist.transcribing')
+                : listening
+                  ? t('assist.listening')
+                  : t('agent.placeholder')
+            }
             className="max-h-28 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-body placeholder:text-muted-foreground focus-visible:outline-none"
           />
 
@@ -550,6 +699,23 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
           </Button>
         </div>
       </form>
+
+      {crop ? (
+        <ImageCropDialog
+          file={crop}
+          aspect={4 / 3}
+          onCancel={() => setCrop(null)}
+          onConfirm={(blob) => {
+            setCrop(null);
+            void diagnose(blob);
+          }}
+          onSkip={() => {
+            const file = crop;
+            setCrop(null);
+            void diagnose(file);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -66,6 +66,26 @@ export type WeatherNow = {
    * is not half English in Urdu. Same shape as the market feed's commodity names.
    */
   conditionKey?: MessageKey;
+  /**
+   * Dew point, when the provider reports it. Delta T (temperature minus dew
+   * point) is the spray-safety number, and deriving it from a real dew point is
+   * the difference between an advisory and a guess.
+   */
+  dewPointC?: number | null;
+};
+
+/** One hour of the next day, which is the resolution a spray window needs. */
+export type WeatherHour = {
+  /** Epoch milliseconds, in the farmer's own timezone. */
+  at: number;
+  tempC: number | null;
+  humidityPct: number | null;
+  windKph: number | null;
+  precipMm: number | null;
+  precipChancePct: number | null;
+  dewPointC: number | null;
+  conditionText: string | null;
+  conditionKey?: MessageKey;
 };
 
 export type WeatherDay = {
@@ -90,6 +110,12 @@ export interface WeatherProvider {
   /** Current conditions. Never throws: a failure is reported inside the result. */
   current(point: GeoPoint): Promise<Sourced<WeatherNow>>;
   forecast(point: GeoPoint, days: number): Promise<Sourced<WeatherDay[]>>;
+  /**
+   * The next hours, when the provider has them. Optional on purpose: a provider
+   * that cannot answer by the hour is not broken, and an advisory built without
+   * hours must say less rather than invent a window.
+   */
+  hourly?(point: GeoPoint, hours?: number): Promise<Sourced<WeatherHour[]>>;
 }
 
 /**
@@ -180,6 +206,61 @@ export function rateRange(rates: readonly MarketRate[]): { min: number; max: num
 /** The agricultural domain gate. Off-domain questions are refused, not answered. */
 export type AiGate = 'agriculture' | 'off_domain' | 'not_covered';
 
+/**
+ * What the app currently knows, handed to the assistant with every message.
+ *
+ * The assistant is a conversation, not a router: a farmer can ask about rain,
+ * a price, a shop or a disease in any wording, and the model decides what is
+ * relevant. For that to be data-backed rather than invented, the same readings
+ * the screens show travel with the question. Every field is optional because a
+ * reading may genuinely be unavailable, and the answer must then say so rather
+ * than fill the gap.
+ */
+export type AiAppWeather = {
+  tempC: number | null;
+  humidityPct: number | null;
+  windKph: number | null;
+  condition: string | null;
+  /** When the provider observed it, not when the phone read it. */
+  observedAt: number;
+  source: string;
+};
+
+export type AiAppDealer = {
+  name: string;
+  distanceKm: number;
+  openNow: boolean | null;
+  verified: boolean;
+};
+
+export type AiAppRate = {
+  name: string;
+  min: number | null;
+  max: number | null;
+  market: string;
+  observedAt: number;
+};
+
+export type AiAppAdvisory = {
+  title: string;
+  body: string;
+  source: string | null;
+  kind: string;
+};
+
+export type AiAppData = {
+  weather?: AiAppWeather | null;
+  dealers?: AiAppDealer[];
+  market?: AiAppRate[];
+  /** The approved advice already shown on Home, for "what is around me". */
+  advisories?: AiAppAdvisory[];
+  crop?: string | null;
+  stage?: string | null;
+  district?: string | null;
+  place?: string | null;
+  now?: number;
+};
+
 export type AiContext = {
   /** Confirmed crop facts only. Inferences are passed separately, and labelled. */
   cropCode?: string;
@@ -190,6 +271,17 @@ export type AiContext = {
   weatherUsable?: boolean;
   /** Recent behaviour, already weighted. Relevance only, never asserted as fact. */
   signalSubjects?: string[];
+  /**
+   * The last few turns of this farmer's conversation, oldest first. It is what
+   * makes a follow-up ("aur uske baad?") answerable; the gateway treats it as
+   * context for continuity, never as an agricultural fact.
+   */
+  history?: Array<{ role: 'farmer' | 'assistant'; text: string }>;
+  /**
+   * Live readings from the same services the screens use. The gateway treats
+   * this as reference data: it may quote it, it may not invent past it.
+   */
+  appData?: AiAppData;
 };
 
 export type AiKnowledgeTier = 'verified' | 'supplementary' | 'community';
@@ -431,6 +523,15 @@ export type DealerSummary = {
   address?: string | null;
   /** Contact number the shop publishes for farmers. */
   phone?: string | null;
+  /**
+   * The shop's own picture, when the source publishes one.
+   *
+   * A marketplace row carries the photo of the product it listed, and that is the
+   * only picture there is for a branch; the shop page uses it as a cover and the
+   * avatar falls back to the shop's initials. Absent is honest — a shop with no
+   * photo is drawn, not given a stock image.
+   */
+  imageUrl?: string | null;
   /** Year the shop started trading, when the source reports it. */
   establishedYear?: number | null;
 };
@@ -453,6 +554,8 @@ export type DealerProduct = {
   unitPrice: number | null;
   currency: string;
   syncState: 'fresh' | 'stale' | 'unreachable';
+  /** The photo the shop published for this listing, when it published one. */
+  imageUrl?: string | null;
 };
 
 /**
