@@ -54,6 +54,11 @@ const GEMINI_FALLBACK_MODELS = [
   // not necessarily mean 2.5 is throttled too. It is the last resort, and it is
   // also fast enough to answer a short grounded question.
   'gemini-2.5-flash',
+  // A separate free-tier allowance again. When the daily quota of every model
+  // above ran out, this alias was still answering, and "no model could serve"
+  // turned every question into a refusal — a lite answer in both languages is
+  // worth far more to a farmer than an apology.
+  'gemini-flash-lite-latest',
 ];
 
 /**
