@@ -84,7 +84,8 @@ export type AgentReply =
   | { kind: 'market'; rates: MarketRate[]; source: string; observedAt: number; failed: boolean }
   | { kind: 'answer'; answer: AiAnswer }
   | { kind: 'scan'; result: AiScanResult }
-  | { kind: 'failed'; message: string };
+  /** `signInRequired` is set when the gateway refused for want of a session. */
+  | { kind: 'failed'; message: string; signInRequired?: boolean };
 
 /*
  * Latin-script Urdu is how a farmer actually types: "aaj mausam kaisa hai" is
@@ -122,8 +123,23 @@ export async function respond(question: string, deps: AgentDeps): Promise<AgentR
     return {
       kind: 'failed',
       message: failure instanceof Error ? failure.message : 'The service could not be reached.',
+      ...(signInRequired(failure) ? { signInRequired: true } : {}),
     };
   }
+}
+
+/**
+ * Was this failure "you are not signed in" rather than "the service is down"?
+ *
+ * Read from the error's own `reason` instead of importing the provider's class,
+ * so the conversation does not depend on which transport produced the failure.
+ */
+function signInRequired(failure: unknown): boolean {
+  return (
+    typeof failure === 'object' &&
+    failure !== null &&
+    (failure as { reason?: unknown }).reason === 'sign_in_required'
+  );
 }
 
 /** A photo sent to the assistant is a diagnosis, not a chat turn. */
