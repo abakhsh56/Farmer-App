@@ -82,7 +82,10 @@ describe('App', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }));
 
     expect(screen.getByRole('heading', { name: 'Shop' })).toBeInTheDocument();
-    expect(screen.getByText('5 dealers within 10 km')).toBeInTheDocument();
+    /* The count line that used to state the range here was removed on purpose; the
+       two halves and the one search box are what the Shop screen says now. */
+    expect(screen.getByRole('tablist', { name: 'Shop sections' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Search dealers or products' })).toBeInTheDocument();
   });
 
   /**
