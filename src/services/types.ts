@@ -248,6 +248,25 @@ export type AiAppAdvisory = {
   kind: string;
 };
 
+/** A credit request as the credit screen shows it, already translated. */
+export type AiAppCredit = {
+  shop: string;
+  product: string | null;
+  status: string;
+  amount: number | null;
+  fee: number | null;
+  due: string | null;
+  /** What is still owed on an accepted agreement; null when none is open. */
+  outstanding: number | null;
+};
+
+/** A field-visit request the farmer has made to a shop. */
+export type AiAppVisit = {
+  shop: string;
+  status: string;
+  requestedAt: number | null;
+};
+
 export type AiAppData = {
   weather?: AiAppWeather | null;
   dealers?: AiAppDealer[];
@@ -258,6 +277,16 @@ export type AiAppData = {
   stage?: string | null;
   district?: string | null;
   place?: string | null;
+  /**
+   * The farmer's point, so server-side modules (the area feed, the soil layer)
+   * can be read for the place they are standing in rather than the saved one.
+   */
+  point?: GeoPoint | null;
+  radiusKm?: number | null;
+  /** The farmer's own credit requests, so "how much do I owe?" is answerable. */
+  credit?: AiAppCredit[];
+  /** Field visits asked of a shop, and whether the shop answered. */
+  visits?: AiAppVisit[];
   now?: number;
 };
 

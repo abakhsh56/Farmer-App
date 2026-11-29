@@ -23,6 +23,8 @@ import {
  */
 
 export type VisitValue = {
+  /** Every request the farmer has made, oldest first. */
+  requests: VisitRequest[];
   forDealer: (dealerKey: string) => VisitRequest | undefined;
   openForDealer: (dealerKey: string) => VisitRequest | undefined;
   requestVisit: (dealerKey: string) => Result;
@@ -50,6 +52,7 @@ export function VisitProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<VisitValue>(
     () => ({
+      requests: data.requests,
       forDealer: (dealerKey) => latestForDealer(data, dealerKey),
       openForDealer: (dealerKey) => activeForDealer(data, dealerKey),
       requestVisit: (dealerKey) => {

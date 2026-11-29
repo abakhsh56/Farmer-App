@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useAiCredits } from '@/aiagent/AiCreditsProvider';
 import { diagnosePhoto, respond, type AgentDeps, type AgentReply } from '@/aiagent/agent';
+import { useCredit } from '@/credit/CreditProvider';
 import { append, createState, hydrate, serialise, turnId, type AssistantState } from '@/assistant/store';
 import { AnswerSources } from '@/components/AnswerSources';
 import { ImageCropDialog } from '@/components/ImageCropDialog';
@@ -22,6 +23,7 @@ import { compressImage } from '@/chat/compressImage';
 import { Button } from '@/components/ui/button';
 import { dealerNameKey } from '@/data/dealers';
 import { useInsights } from '@/insights/InsightProvider';
+import { useVisits } from '@/visits/VisitProvider';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { LOCALE_REGISTRY, type Locale } from '@/i18n/locales';
@@ -81,6 +83,10 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
   const services = useServices();
   const location = useLocation();
   const insights = useInsights();
+  /* The two other workflows the farmer talks about, read from their own stores so
+     the answer and the screen cannot disagree about what is owed or pending. */
+  const creditBook = useCredit();
+  const visitBook = useVisits();
   const speech = useSpeech();
   const { account } = useSession();
 
@@ -143,7 +149,7 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
     if (element) element.scrollTop = element.scrollHeight;
   }, [turns.length, thinking]);
 
-  /** Everything the router may read, read from the live services at call time. */
+  /** Everything the assistant may read, read from the live services at call time. */
   const deps = (): AgentDeps => ({
     ask: (question, context) => services.ai.ask(question, context),
     diagnose: (imageRef, context) => services.ai.diagnose(imageRef, context),
@@ -232,6 +238,29 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
         weather: reading,
         dealers: shops,
         market: rates,
+        point,
+        radiusKm: location.radiusKm,
+        credit: creditBook.data.requests.slice(-4).map((entry) => {
+          const terms = entry.terms[entry.terms.length - 1];
+          const agreement = creditBook.data.agreements.find((row) => row.requestId === entry.id);
+          return {
+            shop: t(entry.dealerKey),
+            product: t(entry.productKey),
+            status: entry.status,
+            amount: terms ? terms.amount : null,
+            fee: terms ? terms.fee : null,
+            due: terms ? t(terms.dueKey) : null,
+            outstanding: agreement ? creditBook.outstandingOf(agreement) : null,
+          };
+        }),
+        visits: visitBook.requests.slice(-4).map((entry) => {
+          const key = dealerNameKey(entry.dealerKey);
+          return {
+            shop: key ? t(key) : entry.dealerKey,
+            status: entry.status,
+            requestedAt: entry.createdAt,
+          };
+        }),
         advisories: insights.personalized.slice(0, 4).map((row) => ({
           title: locale === 'ur' && row.titleUr ? row.titleUr : row.title,
           body: locale === 'ur' && row.bodyUr ? row.bodyUr : row.body,

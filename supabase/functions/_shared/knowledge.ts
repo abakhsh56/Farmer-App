@@ -156,6 +156,79 @@ export async function retrieveKnowledge(
 }
 
 /**
+ * The search string for a follow-up.
+ *
+ * "acha iss ka ilaj kya hai" contains no subject: full-text search over it
+ * matches nothing useful, so a follow-up was answered as if the farmer had
+ * changed the topic. When a sentence leans on the previous turn — a pronoun, a
+ * conjunction, or too few words to stand alone — the previous question is
+ * prepended so retrieval lands on the same topic the conversation is about.
+ *
+ * It only widens the search: the caller still searches the farmer's own words
+ * as well, so a genuinely new topic is never replaced by the old one.
+ */
+export function conversationQuery(
+  question: string,
+  history?: ReadonlyArray<{ role: 'farmer' | 'assistant'; text: string }>,
+): string {
+  const trimmed = question.trim();
+  if (!trimmed || !history || history.length === 0) return '';
+
+  const previous = [...history].reverse().find((turn) => turn.role === 'farmer' && turn.text.trim());
+  if (!previous) return '';
+
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  const short = words.length <= 5;
+  const anaphora =
+    /\b(iss|iska|isko|iske|uska|usko|uske|us|wo|yeh|ye|aur|phir|abhi|ab|what about|and then|how about|this one|that one|the same|it|its)\b/i.test(
+      trimmed,
+    ) || /(^|\s)(اس|اسی|اسکا|اس کا|اسے|اسکو|ان|انکا|وہ|یہ|اور|پھر)(\s|$)/.test(trimmed);
+
+  if (!short && !anaphora) return '';
+
+  return `${previous.text.trim().slice(0, 180)} ${trimmed}`.slice(0, 280).trim();
+}
+
+/**
+ * Retrieval for a conversation, not a single message.
+ *
+ * Two searches run when the message is a follow-up: the farmer's own words and
+ * the topic the previous turn established. Results are merged by entry, keeping
+ * the stronger score, so the model sees one ranked evidence set rather than two
+ * disjoint ones and the citation numbers stay stable.
+ */
+export async function retrieveKnowledgeConversation(
+  client: Client,
+  question: string,
+  history: ReadonlyArray<{ role: 'farmer' | 'assistant'; text: string }> | undefined,
+  opts: {
+    cropCode?: string | null;
+    district?: string | null;
+    stage?: string | null;
+    limit?: number;
+  } = {},
+): Promise<Retrieval> {
+  const followUp = conversationQuery(question, history);
+  const queries = followUp ? [question, followUp] : [question];
+  const results = await Promise.all(queries.map((query) => retrieveKnowledge(client, query, opts)));
+
+  const merged = new Map<string, KnowledgeHit>();
+  for (const result of results) {
+    for (const hit of result.hits) {
+      const existing = merged.get(hit.slug);
+      if (!existing || hit.score > existing.score) merged.set(hit.slug, hit);
+    }
+  }
+
+  const limit = Math.max(1, Math.min(opts.limit ?? 4, 8));
+  const hits = [...merged.values()].sort((a, b) => b.score - a.score).slice(0, limit);
+  const mode: Retrieval['mode'] = results.some((result) => result.mode === 'semantic')
+    ? 'semantic'
+    : 'keyword';
+  return { hits, mode };
+}
+
+/**
  * The deterministic answer used when the model is unavailable or over quota.
  *
  * It is deliberately an excerpt of the highest-ranked published entry, not a
