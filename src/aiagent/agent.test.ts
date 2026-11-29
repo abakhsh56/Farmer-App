@@ -109,4 +109,21 @@ describe('asking the assistant', () => {
     if (reply.kind !== 'failed') return;
     expect(reply.message).toBe('offline');
   });
+
+  it('marks a refusal for want of a session as a sign-in, not a service failure', async () => {
+    const refusal = Object.assign(new Error('AI request failed (401).'), {
+      reason: 'sign_in_required',
+    });
+    const reply = await respond(
+      'kia hall h',
+      deps({
+        ask: async () => {
+          throw refusal;
+        },
+      }),
+    );
+    expect(reply.kind).toBe('failed');
+    if (reply.kind !== 'failed') return;
+    expect(reply.signInRequired).toBe(true);
+  });
 });

@@ -757,7 +757,9 @@ function summarise(
   const { reply } = outcome;
 
   if (reply.kind === 'failed') {
-    return { text: t('agent.failed'), detail: reply.message, kind: 'failed' };
+    return reply.signInRequired
+      ? { text: t('agent.signIn.title'), detail: t('agent.signIn.body'), kind: 'failed' }
+      : { text: t('agent.failed'), detail: reply.message, kind: 'failed' };
   }
 
   if (reply.kind === 'weather') {
@@ -951,6 +953,26 @@ function LiveReply({ outcome }: { outcome: Live }) {
   const reply = outcome.reply;
 
   if (reply.kind === 'failed') {
+    /*
+     * "Sign in" and "the service is down" are different sentences on purpose.
+     * The gateway needs a signed-in farmer, so a guest used to be shown
+     * "AI request failed (401.)" — a status code where the app should have
+     * asked them to sign in, and what everyone read as a broken assistant.
+     */
+    if (reply.signInRequired) {
+      return (
+        <>
+          <p className="flex items-center gap-1.5 text-body-sm font-medium">
+            <TriangleAlert className="size-3.5 shrink-0 text-amber-600" aria-hidden />
+            {t('agent.signIn.title')}
+          </p>
+          <p className="mt-1 text-caption leading-relaxed text-muted-foreground">
+            {t('agent.signIn.body')}
+          </p>
+          <SignInCta />
+        </>
+      );
+    }
     return (
       <>
         <p className="flex items-center gap-1.5 text-body-sm text-amber-700 dark:text-amber-100">
@@ -1185,6 +1207,28 @@ function LiveReply({ outcome }: { outcome: Live }) {
         <p className="mt-2 text-caption text-muted-foreground">{t('agent.escalate')}</p>
       ) : null}
     </>
+  );
+}
+
+/**
+ * The assistant needs an account, and says so with the way to get one.
+ *
+ * The gateway answers only a signed-in farmer, because the daily allowance is
+ * per farmer. A guest tapping this raises the same identity sheet as every other
+ * gated action rather than being left with a status code.
+ */
+function SignInCta() {
+  const { t } = useLocale();
+  const { prompt } = useSession();
+
+  return (
+    <button
+      type="button"
+      onClick={() => prompt('session.why.assistant')}
+      className="mt-2.5 rounded-md bg-brand/10 px-3 py-2 text-label font-medium text-brand"
+    >
+      {t('agent.signIn.action')}
+    </button>
   );
 }
 

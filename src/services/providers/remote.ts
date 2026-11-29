@@ -574,6 +574,22 @@ export class SupabaseDealerProvider implements DealerProvider {
  * make the model say something, and the knowledge version cited in an answer
  * cannot differ from the one the server used.
  */
+/**
+ * The gateway answered 401: there is no signed-in farmer behind the request.
+ *
+ * It is its own error because it is not a service failure and not a content
+ * refusal — it is the one case the farmer can fix in two taps, and the screen
+ * used to render it as "AI request failed (401.)", which reads as a broken bot.
+ */
+export class AiSignInRequiredError extends Error {
+  readonly reason = 'sign_in_required' as const;
+
+  constructor() {
+    super('Sign in to use the assistant.');
+    this.name = 'AiSignInRequiredError';
+  }
+}
+
 export class RemoteAiProvider implements AiProvider {
   readonly name = 'Server AI gateway';
 
@@ -595,6 +611,7 @@ export class RemoteAiProvider implements AiProvider {
     });
 
     if (!response.ok) {
+      if (response.status === 401 || response.status === 403) throw new AiSignInRequiredError();
       throw new Error(`AI request failed (${response.status}).`);
     }
 
