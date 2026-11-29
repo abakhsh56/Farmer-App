@@ -994,7 +994,10 @@ function AssistantTurnBubble({
           </>
         )}
 
-        <div className="mt-2 flex items-center justify-between gap-2">
+        {/* The answer and its source. No standing disclaimer under it: a farmer
+            who asks a question wants the answer, and a sentence repeated under
+            every reply is read once and skipped for ever afterwards. */}
+        <div className="mt-2">
           <button
             type="button"
             onClick={onSpeak}
@@ -1008,7 +1011,6 @@ function AssistantTurnBubble({
             )}
             {speaking ? t('assist.stop') : t('assist.listen')}
           </button>
-          <span className="text-caption text-muted-foreground">{t('agent.notExpert')}</span>
         </div>
       </div>
     </div>
@@ -1313,9 +1315,6 @@ function LiveReply({ outcome }: { outcome: Live }) {
         <p className="mb-1.5 text-caption font-medium text-brand">{t('scan.answer.retrieval')}</p>
       ) : null}
       <p className="whitespace-pre-line text-body-sm leading-relaxed">{answer.text}</p>
-      <p className="mt-2 text-caption text-muted-foreground">
-        {answer.generation === 'model' ? t('scan.answer.model') : t('agent.confidence', { pct: answer.confidence })}
-      </p>
       {answer.caveats.map((caveat) => (
         <p key={caveat} className="mt-1.5 text-caption text-muted-foreground">
           {caveat}

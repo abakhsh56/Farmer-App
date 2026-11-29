@@ -351,7 +351,7 @@ export function DealersScreen({
    * shop's own price and stock. A keyword belongs on the search page, one tap
    * away, which answers about shops and stock together.
    */
-  const products = useProductSearch(
+  const productsNear = useProductSearch(
     {
       radiusKm: location.radiusKm,
       origin: searchOrigin,
@@ -360,6 +360,35 @@ export function DealersScreen({
     /* Only the visible half of the screen spends a request per second. */
     locationReady && shopSection === 'products',
   );
+
+  /*
+   * Nothing on the shelf inside the chosen radius is not "nobody stocks anything".
+   *
+   * The default radius is 10 km and most areas have their only shop further out,
+   * so the first read came back empty while the dealer list right beside it was
+   * already widening to 150 km to show a shop at 77 km — and that shop's own
+   * products were on its page the whole time. The shelf now widens the same way
+   * the list does, and the count says the reach it actually used.
+   */
+  const productsNearEmpty = productsNear.status === 'ready' && productsNear.data.length === 0;
+  const productsWider = useProductSearch(
+    {
+      radiusKm: MAX_RADIUS_KM,
+      origin: searchOrigin,
+      query: '',
+    },
+    locationReady && shopSection === 'products' && productsNearEmpty,
+  );
+
+  const products =
+    productsNearEmpty && productsWider.status === 'ready' && productsWider.data.length === 0
+      ? productsNear
+      : productsNearEmpty
+        ? productsWider
+        : productsNear;
+  /** True when the shelf is showing shops beyond the radius the farmer chose. */
+  const productsWidened = products === productsWider;
+  const productKm = productsWidened ? MAX_RADIUS_KM : location.radiusKm;
 
   /*
    * The chosen filter, applied once to the merged list. A shop known only to the
@@ -611,14 +640,14 @@ export function DealersScreen({
               <SectionLabel className="mt-3.5">
                 {t('shop.products.count', {
                   count: products.data.length,
-                  km: location.radiusKm,
+                  km: productKm,
                 })}
               </SectionLabel>
 
               {products.data.length === 0 ? (
                 <EmptyState
                   title={t('shop.products.emptyTitle')}
-                  body={t('shop.products.emptyBody', { km: location.radiusKm })}
+                  body={t('shop.products.emptyBody', { km: productKm })}
                 />
               ) : null}
 

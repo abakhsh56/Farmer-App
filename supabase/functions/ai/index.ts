@@ -415,21 +415,6 @@ function generalPrompt(
 }
 
 /**
- * The sentence that says which app modules an answer leaned on.
- *
- * The gateway now reads the area feed and the soil layer as well as the device's
- * readings. An answer built on those is useful and is not published guidance, so
- * the farmer is told which records were used instead of being left to assume the
- * whole answer came from the knowledge base.
- */
-function appKnowledgeCaveats(app: AppKnowledge): string[] {
-  if (!app.block || app.sections.length === 0) return [];
-  return [
-    `This answer also uses this farmer's own app data (${app.sections.join(', ')}), which is reference information, not published guidance.`,
-  ];
-}
-
-/**
  * A conversational answer, with its provenance labelled.
  *
  * Both the general path and the rescue below return this, so a farmer sees the
@@ -440,7 +425,6 @@ function generalAnswer(
   text: string,
   farmerPrompt: ReturnType<typeof buildFarmerPrompt>,
   requestId?: string | null,
-  extraCaveats: readonly string[] = [],
 ): AiAnswer {
   return {
     gate: 'agriculture',
@@ -448,10 +432,19 @@ function generalAnswer(
     text,
     citations: [],
     escalate: false,
-    caveats: [
-      'This is general guidance from the assistant, not a published advisory. Confirm any treatment with a local extension officer or dealer.',
-      ...extraCaveats,
-    ],
+    /*
+     * No standing disclaimer under a conversational answer.
+     *
+     * It used to append two sentences — "this is general guidance, not a
+     * published advisory" and a list of the app modules it leaned on — to every
+     * reply. A farmer asking "what is wrong with my cotton" does not need that
+     * paragraph under the answer: it says nothing about the crop, it is the same
+     * words every time, and the sources are already shown beside the answer.
+     * What a farmer needs is the answer and, where one applies, the specific
+     * caveat for that crop — which is what `caveatsFor` adds on the retrieval
+     * path and why this list is empty rather than boilerplate.
+     */
+    caveats: [],
     ...(requestId ? { requestId } : {}),
     metadata: metadataFor(farmerPrompt, []),
     generation: 'model',
@@ -625,7 +618,7 @@ async function handleAsk(body: Record<string, unknown>, caller: AuthedCaller): P
   ]);
   const { hits, mode } = retrieval;
   evidenceCount = hits.length;
-  const extraCaveats = appKnowledgeCaveats(app);
+
 
   /*
    * There is no domain gate any more.
@@ -676,7 +669,7 @@ async function handleAsk(body: Record<string, unknown>, caller: AuthedCaller): P
           outcome = 'ok';
           errorCode = null;
           await finish();
-          return json(generalAnswer(general.text, farmerPrompt, requestId, extraCaveats));
+          return json(generalAnswer(general.text, farmerPrompt, requestId));
         }
         errorCode = `general_${check.reason}`;
       } else {
@@ -773,7 +766,7 @@ async function handleAsk(body: Record<string, unknown>, caller: AuthedCaller): P
           outcome = 'ok';
           errorCode = null;
           await finish();
-          return json(generalAnswer(rescue.text, farmerPrompt, requestId, extraCaveats));
+          return json(generalAnswer(rescue.text, farmerPrompt, requestId));
         }
         console.warn(`[ai] rescue rejected by guard: ${rescueCheck.reason}`);
       } else {
