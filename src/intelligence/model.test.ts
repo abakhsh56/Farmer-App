@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { complete } from '../../supabase/functions/_shared/model';
+import { complete, resetModelCooldowns } from '../../supabase/functions/_shared/model';
 
 function stubEnv(values: Record<string, string>) {
   vi.stubGlobal('Deno', {
@@ -38,6 +38,8 @@ function geminiText(text: string, status = 200) {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  // A model marked unavailable in one case must not be skipped in the next.
+  resetModelCooldowns();
 });
 
 describe('model provider reliability', () => {
@@ -112,7 +114,7 @@ describe('model provider reliability', () => {
     expect(reply.ok).toBe(false);
     expect(reply.ok === false && reply.detail).toContain('high demand');
     // The primary and every configured fallback were each tried once.
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(5);
   });
 
   it('does not retry a deterministic 4xx', async () => {
@@ -128,6 +130,24 @@ describe('model provider reliability', () => {
     });
     expect(reply).toMatchObject({ ok: false, reason: 'unreachable', status: 400, attempts: 1 });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a reply that was cut off by the output cap', async () => {
+    stubEnv({ AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'test' });
+    const fetch = vi.fn().mockResolvedValue(
+      response(
+        { candidates: [{ content: { parts: [{ text: 'اردو: آپ کے علاقے میں' }] }, finishReason: 'MAX_TOKENS' }] },
+        200,
+      ),
+    );
+    vi.stubGlobal('fetch', fetch);
+
+    const reply = await complete([{ role: 'user', content: 'q' }], {
+      maxAttempts: 1,
+      timeoutMs: 1000,
+      attemptTimeoutMs: 100,
+    });
+    expect(reply).toMatchObject({ ok: false, reason: 'malformed' });
   });
 
   it('reports a malformed provider payload', async () => {

@@ -46,7 +46,33 @@ const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash';
  *
  * The list is only used for Gemini; `GEMINI_FALLBACK_MODELS` replaces it.
  */
-const GEMINI_FALLBACK_MODELS = ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview'];
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3-flash-preview',
+  // Each model carries its own free-tier quota, so a throttled 3.x family does
+  // not necessarily mean 2.5 is throttled too. It is the last resort, and it is
+  // also fast enough to answer a short grounded question.
+  'gemini-2.5-flash',
+];
+
+/**
+ * How long a model that refused to serve is skipped for.
+ *
+ * `gemini-3.8-flash` spent weeks answering 503 in about six seconds; retrying it
+ * on the front of every request cost the request a third of its budget before
+ * the fallback was even tried. An isolate remembers which models just failed and
+ * starts from the next one, so the second and later questions go straight to a
+ * model that is answering. Best effort by design: a fresh isolate simply pays
+ * the first failed attempt again.
+ */
+const MODEL_COOLDOWN_MS = 60_000;
+const cooldowns = new Map<string, number>();
+
+/** Clears the cooldown memory. Used by tests so one case cannot leak into the next. */
+export function resetModelCooldowns(): void {
+  cooldowns.clear();
+}
 
 /** The primary model followed by the configured fallbacks, without duplicates. */
 function modelChain(): string[] {
@@ -296,6 +322,15 @@ async function callOpenAi(
   if (choice?.finish_reason === 'content_filter') {
     return { ok: false, reason: 'refused', detail: 'The model declined to answer.' };
   }
+  /*
+   * A capped reply is a half sentence, not an answer. Returning it would put
+   * "…according to the Punjab Agriculture Department" in front of a farmer with
+   * no English half and no conclusion, so it is treated as an unusable reply and
+   * retried — with the same cap that is the honest outcome, not invented text.
+   */
+  if (choice?.finish_reason === 'length') {
+    return { ok: false, reason: 'malformed', detail: 'The model ran out of output tokens before finishing.' };
+  }
   if (text.length === 0) return { ok: false, reason: 'empty', detail: 'The model returned an empty answer.' };
 
   return { ok: true, text };
@@ -351,8 +386,11 @@ async function callGemini(
           /* Gemini 3.8 defaults to medium thinking. A short, grounded answer
              does not need that deliberation, and the default is what pushed
              the request past the gateway's 25s budget. Diagnosis leaves this
-             unset so its deeper reasoning is unchanged. */
-          ...(opts.thinkingLevel
+             unset so its deeper reasoning is unchanged.
+             `thinkingLevel` only exists on the 3.x models; sending it to 2.5
+             is a 400, which is how a fallback model would fail for a reason
+             that has nothing to do with it being unavailable. */
+          ...(opts.thinkingLevel && /^gemini-3/.test(model)
             ? { thinkingConfig: { thinkingLevel: opts.thinkingLevel } }
             : {}),
           ...(opts.json ? { responseMimeType: 'application/json' } : {}),
@@ -395,6 +433,10 @@ async function callGemini(
 
   if (candidate?.finishReason === 'SAFETY') {
     return { ok: false, reason: 'refused', detail: 'The model declined to answer.' };
+  }
+  /* Gemini reports a capped reply as MAX_TOKENS, and the text stops mid-sentence. */
+  if (candidate?.finishReason === 'MAX_TOKENS') {
+    return { ok: false, reason: 'malformed', detail: 'The model ran out of output tokens before finishing.' };
   }
   if (text.length === 0) return { ok: false, reason: 'empty', detail: 'The model returned an empty answer.' };
 
@@ -445,7 +487,12 @@ export async function complete(
   }
 
   const call = provider === 'gemini' ? callGemini : callOpenAi;
-  const models = modelChain();
+  const chain = modelChain();
+  const now = Date.now();
+  const ready = chain.filter((name) => (cooldowns.get(name) ?? 0) <= now);
+  // When every model is cooling down, one of them has probably recovered. Try
+  // the whole chain rather than trusting a timestamp over reality.
+  const models = ready.length > 0 ? ready : chain;
   const maxAttempts = Math.max(1, Math.min(opts.maxAttempts ?? 3, 4));
   const deadline = Date.now() + Math.max(1_000, opts.timeoutMs ?? 25_000);
   let last: CallFailure | null = null;
@@ -467,10 +514,17 @@ export async function complete(
 
       try {
         const reply = await call(messages, { ...opts, signal: controller.signal }, model);
-        if (reply.ok) return { ok: true, text: reply.text, model, provider, attempts };
+        if (reply.ok) {
+          cooldowns.delete(model);
+          return { ok: true, text: reply.text, model, provider, attempts };
+        }
         last = reply;
-        // A model that says it cannot serve is skipped, not retried twice.
-        if (switchable(reply)) break;
+        // A model that says it cannot serve is skipped, not retried twice, and
+        // it is left out of the next request for a while.
+        if (switchable(reply)) {
+          cooldowns.set(model, Date.now() + MODEL_COOLDOWN_MS);
+          break;
+        }
         if (!retryable(reply) || modelAttempts >= maxAttempts) break;
       } catch (error) {
         const name = error instanceof Error ? error.name : '';
@@ -486,7 +540,10 @@ export async function complete(
         };
         // A model that runs past its cap is behaving like a model that is not
         // serving; the next one may answer inside the remaining budget.
-        if (timedOut || modelAttempts >= maxAttempts) break;
+        if (timedOut || modelAttempts >= maxAttempts) {
+          if (timedOut) cooldowns.set(model, Date.now() + MODEL_COOLDOWN_MS);
+          break;
+        }
       } finally {
         clearTimeout(timer);
       }
