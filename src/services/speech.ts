@@ -74,13 +74,14 @@ const CHUNK_CHARS = 180;
 const RATE = 0.95;
 
 /**
- * A shade under full volume.
+ * Full volume.
  *
- * Advice is read in a field, often with the phone held close, and the voice's own
- * level is louder than a person speaking at that distance. This is the one
- * control that makes it comfortable without making it inaudible beside a tractor.
+ * The speaker pill exists to be heard in a field, often beside a tractor. At 0.8
+ * the device voice was comfortable at a desk but needed a second press and a walk
+ * to a quieter spot outdoors; the farmer asked for it loud, so it is loud. The
+ * device volume buttons remain the control for a quieter place.
  */
-const VOICE_VOLUME = 0.8;
+const VOICE_VOLUME = 1;
 
 /**
  * The speech engine, read through a check rather than assumed.

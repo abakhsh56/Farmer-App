@@ -1,4 +1,5 @@
 import { House, MessageCircle, Sparkles, Store, Users } from 'lucide-react';
+import { TabGlyph } from '@/components/FilledTabIcon';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 
@@ -58,7 +59,11 @@ export function AppTabBar({
                     active ? 'bg-brand' : 'bg-brand/85'
                   }`}
                 >
-                  <Icon className="size-6" aria-hidden />
+                  <Icon
+                    className="size-6"
+                    fill={active ? 'currentColor' : 'none'}
+                    aria-hidden
+                  />
                 </button>
               </li>
             );
@@ -74,7 +79,12 @@ export function AppTabBar({
                   active ? 'text-brand' : 'text-muted-foreground'
                 }`}
               >
-                <Icon className="size-5" aria-hidden />
+                {/* Idle is the outlined glyph; active is the same shape filled.
+                    Home, Shop, Chat and Community are drawn once and rendered
+                    stroked or filled, so the silhouette never changes — the
+                    details (door, window, dots, the gap between people) become
+                    negative space when it fills instead of vanishing. */}
+                <TabGlyph tab={key} filled={active} />
                 {label}
               </button>
             </li>

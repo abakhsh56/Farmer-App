@@ -100,7 +100,7 @@ export function ShopDetailSheet({
           {place ? (
             <div className="flex items-center gap-2 text-body-sm">
               <MapPin className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              <span className="min-w-0 truncate">{place}</span>
+              <span className="line-clamp-2 min-w-0 leading-relaxed">{place}</span>
             </div>
           ) : null}
           {shop.phone ? (

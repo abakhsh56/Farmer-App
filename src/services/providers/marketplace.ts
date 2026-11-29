@@ -177,6 +177,8 @@ function toDealerProduct(row: MarketplaceListing): DealerProduct {
     unitPrice: numberOrNull(row.selling_price),
     currency: 'PKR',
     syncState: 'fresh',
+    /* The shop's own photo of the product, when it uploaded one. */
+    imageUrl: row.image_url ?? null,
   };
 }
 
@@ -366,7 +368,10 @@ export class MarketplaceDealerProvider implements DealerProvider {
     if (result.error) return failing<DealerSummary[]>([], this.name, result.error);
 
     const rows = result.data ?? [];
-    const shops = new Map<string, { summary: DealerSummary; categories: Set<string> }>();
+    const shops = new Map<
+      string,
+      { summary: DealerSummary; categories: Set<string>; image: string | null }
+    >();
 
     rows.forEach((row) => {
       const distance = numberOrNull(row.distance_km) ?? 0;
@@ -374,9 +379,15 @@ export class MarketplaceDealerProvider implements DealerProvider {
 
       if (existing) {
         if (distance < existing.summary.distanceKm) {
-          shops.set(row.branch_id, { ...existing, summary: { ...existing.summary, distanceKm: distance } });
+          shops.set(row.branch_id, {
+            ...existing,
+            summary: { ...existing.summary, distanceKm: distance },
+          });
         }
         if (row.category) existing.categories.add(row.category);
+        /* The first listing with a photo becomes the branch's cover: the view has
+           no branch image of its own, and the products are the shop's picture. */
+        if (!existing.image && row.image_url) existing.image = row.image_url;
         return;
       }
 
@@ -396,14 +407,17 @@ export class MarketplaceDealerProvider implements DealerProvider {
           about: null,
           address: row.branch_address ?? row.branch_location_label,
           phone: null,
+          imageUrl: row.image_url ?? null,
         },
         categories: new Set(row.category ? [row.category] : []),
+        image: row.image_url ?? null,
       });
     });
 
     return {
-      data: [...shops.values()].map(({ summary, categories }) => ({
+      data: [...shops.values()].map(({ summary, categories, image }) => ({
         ...summary,
+        imageUrl: image,
         tags: [...categories],
       })),
       sourceLabel: this.name,

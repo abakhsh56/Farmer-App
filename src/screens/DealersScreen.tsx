@@ -25,7 +25,7 @@ import {
 import { useLocale } from '@/i18n/LocaleProvider';
 import { useLocation } from '@/location/LocationProvider';
 import type { MessageKey } from '@/i18n/catalog';
-import { formatMoney, formatNumber } from '@/i18n/format';
+import { formatMoney } from '@/i18n/format';
 import { initialsOf } from '@/lib/initials';
 import { useDealerSearch, useProductSearch } from '@/services/hooks';
 import { useShopApi } from '@/shop/ShopApiProvider';
@@ -625,61 +625,71 @@ export function DealersScreen({
               <ul className="mt-2 space-y-2.5">
                 {products.data.map((hit) => {
                   const name = dealerLabel(hit.dealerId, hit.dealerName);
+                  const openable = hit.product.canonicalProductId !== null;
+                  const subtitle = [hit.product.brand, hit.product.packSize]
+                    .filter(Boolean)
+                    .join(' · ');
                   return (
                     <li
                       key={`${hit.dealerId}-${hit.product.id}`}
-                      className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card p-3"
+                      className="flex items-center gap-3 rounded-lg border border-border bg-card p-3"
                     >
-                      <span className="min-w-0">
-                        <span className="block truncate text-body font-medium">
-                          <button type="button" disabled={hit.product.canonicalProductId === null} onClick={() => onOpenProduct({ canonicalProductId: hit.product.canonicalProductId as string, dealerId: hit.dealerId })} className="block max-w-full truncate text-start">{hit.product.name}</button>
+                      {/* The picture is the point of a shelf: a farmer recognises
+                          the bag before reading its name. Only the name, the pack
+                          and the price stay beside it. */}
+                      <button
+                        type="button"
+                        disabled={!openable}
+                        onClick={() =>
+                          openable
+                            ? onOpenProduct({
+                                canonicalProductId: hit.product.canonicalProductId as string,
+                                dealerId: hit.dealerId,
+                              })
+                            : undefined
+                        }
+                        className={`flex min-w-0 flex-1 items-center gap-3 text-start ${
+                          openable ? '' : 'opacity-70'
+                        }`}
+                      >
+                        <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-md bg-brand-soft text-subheading text-brand">
+                          {hit.product.imageUrl ? (
+                            <img
+                              src={hit.product.imageUrl}
+                              alt=""
+                              loading="lazy"
+                              className="size-full object-cover"
+                            />
+                          ) : (
+                            initialsOf(hit.product.name)
+                          )}
                         </span>
-                        <span className="mt-0.5 block truncate text-caption text-muted-foreground">
-                          {hit.product.brand ? `${hit.product.brand} · ` : ''}
-                          {hit.product.packSize ?? ''}
-                        </span>
-                        <span
-                          className={`mt-1 block text-caption ${
-                            hit.product.inStock === false
-                              ? 'text-amber-700 dark:text-amber-100'
-                              : 'text-muted-foreground'
-                          }`}
-                        >
-                          {hit.product.inStock === true && hit.product.availableQty !== null
-                            ? t('dealer.products.inStock', { qty: hit.product.availableQty })
-                            : hit.product.inStock === false
-                              ? t('dealer.products.outOfStock')
-                              : t('dealer.products.unknownQty')}
-                        </span>
-                        <span className="mt-0.5 block truncate text-caption text-muted-foreground">
-                          {t('search.product.shop', {
-                            shop: name,
-                            km: t('common.km', {
-                              km: formatNumber(hit.distanceKm, locale),
-                            }),
-                          })}
-                        </span>
-                      </span>
 
-                      <span className="flex shrink-0 flex-col items-end gap-1.5">
-                        {hit.product.unitPrice !== null ? (
-                          <span className="text-label tabular-nums">
-                            {formatMoney(hit.product.unitPrice, locale, t)}
+                        <span className="min-w-0 flex-1">
+                          <span className="line-clamp-2 block text-body font-medium leading-snug">
+                            {hit.product.name}
                           </span>
-                        ) : (
-                          <span className="text-caption text-muted-foreground">
-                            {t('scan.product.askPrice')}
+                          {subtitle ? (
+                            <span className="mt-0.5 block truncate text-caption text-muted-foreground">
+                              {subtitle}
+                            </span>
+                          ) : null}
+                          <span className="mt-1 block text-label font-medium tabular-nums">
+                            {hit.product.unitPrice !== null
+                              ? formatMoney(hit.product.unitPrice, locale, t)
+                              : t('scan.product.askPrice')}
                           </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenChat(hit.dealerId)}
-                          aria-label={t('dealers.chatAria', { name })}
-                          className="grid size-9 shrink-0 place-items-center rounded-full bg-muted"
-                        >
-                          <MessageCircle className="size-4" aria-hidden />
-                        </button>
-                      </span>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenChat(hit.dealerId)}
+                        aria-label={t('dealers.chatAria', { name })}
+                        className="grid size-9 shrink-0 place-items-center rounded-full bg-muted"
+                      >
+                        <MessageCircle className="size-4" aria-hidden />
+                      </button>
                     </li>
                   );
                 })}

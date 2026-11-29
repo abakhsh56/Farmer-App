@@ -33,7 +33,87 @@
     <title>Farmer</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!--
+      First paint, before any JavaScript.
+
+      The bundle is a few hundred kB over a rural connection, and a blank cream
+      page for that long reads as an app that did not open — farmers were pressing
+      the icon again. This is drawn by the browser from the HTML alone: the app's
+      own colours, its serif voice, and a slow breathing ring that says "opening"
+      rather than "loading". React replaces it the moment the shell mounts, so it
+      is never something the app has to hide.
+    -->
+    <style>
+      #boot {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: #f3f1e9;
+        color: #1b1a16;
+        font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      #boot .mark {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 56px;
+        height: 56px;
+        margin: 0 auto;
+      }
+      #boot .mark::before,
+      #boot .mark::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 999px;
+        border: 2px solid rgba(217, 119, 87, 0.55);
+        animation: boot-breathe 2.2s ease-out infinite;
+      }
+      #boot .mark::after {
+        animation-delay: 1.1s;
+      }
+      #boot .seed {
+        width: 12px;
+        height: 12px;
+        border-radius: 999px;
+        background: #d97757;
+      }
+      #boot .word {
+        margin-top: 18px;
+        font-size: 26px;
+        letter-spacing: 0.01em;
+        text-align: center;
+      }
+      #boot .line {
+        margin-top: 6px;
+        font-family: 'Inter', -apple-system, 'Segoe UI', sans-serif;
+        font-size: 12px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #6c6960;
+        text-align: center;
+      }
+      @keyframes boot-breathe {
+        0% { transform: scale(0.45); opacity: 0.9; }
+        70% { transform: scale(1.05); opacity: 0; }
+        100% { transform: scale(1.05); opacity: 0; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #boot .mark::before,
+        #boot .mark::after { animation: none; opacity: 0.35; }
+      }
+    </style>
+    <div id="root">
+      <div id="boot" role="status" aria-live="polite">
+        <div>
+          <div class="mark"><span class="seed"></span></div>
+          <p class="word">Farmer</p>
+          <p class="line">Opening</p>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

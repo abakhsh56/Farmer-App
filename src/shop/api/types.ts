@@ -323,7 +323,23 @@ function normaliseMessage(
   const deliveredAt = text(
     firstOf(row, ['delivered_to_app_at', 'delivered_at', 'deliveredAt']),
   );
-  const readAt = text(firstOf(row, ['read_at', 'owner_read_at', 'readAt']));
+  /*
+   * The shop's read receipt, under whichever name its backend uses. A shop that
+   * publishes only one of these — `owner_seen_at`, or the read time on the thread
+   * rather than on each row — was still a shop that had read the message, so every
+   * spelling it might use is read here. Blue double ticks are earned, never faked.
+   */
+  const readAt = text(
+    firstOf(row, [
+      'read_at',
+      'owner_read_at',
+      'owner_seen_at',
+      'read_by_owner_at',
+      'shop_read_at',
+      'seen_at',
+      'readAt',
+    ]),
+  );
 
   return {
     /* The thread's own order is the identity React needs: ids from two servers
@@ -348,12 +364,34 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
   const rawMessages = firstOf(row, ['messages', 'thread', 'chat']) ?? [];
   const mediaByMessage = new Map(media.map((entry) => [entry.messageId, entry]));
 
-  const messages = (Array.isArray(rawMessages) ? rawMessages : [])
+  let messages = (Array.isArray(rawMessages) ? rawMessages : [])
     .map((message, index) => {
       const serverId = text(record(message).id);
       return normaliseMessage(message, index, serverId ? mediaByMessage.get(serverId) : undefined);
     })
     .filter((message): message is ChatMessage => message !== null);
+
+  /*
+   * A read watermark for the whole thread.
+   *
+   * Some shop backends record "the owner last read up to this moment" on the thread
+   * and nothing on the individual rows. That is a read receipt just as much as a
+   * per-message one, so every message this farmer sent before it is marked read —
+   * which is what draws the second, blue tick.
+   */
+  const watermark = text(
+    firstOf(row, ['owner_last_read_at', 'last_read_at', 'shop_last_read_at', 'lastReadAt']),
+  );
+  const watermarkMs = watermark ? new Date(watermark).getTime() : Number.NaN;
+  if (Number.isFinite(watermarkMs)) {
+    messages = messages.map((message) => {
+      if (message.from !== 'me' || message.readAt) return message;
+      const sent = message.sentAt ? new Date(message.sentAt).getTime() : Number.NaN;
+      return Number.isFinite(sent) && sent <= watermarkMs
+        ? { ...message, readAt: watermark as string }
+        : message;
+    });
+  }
 
   const offers = (Array.isArray(firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']))
     ? (firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']) as unknown[])

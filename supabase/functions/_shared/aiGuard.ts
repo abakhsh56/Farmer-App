@@ -103,6 +103,37 @@ export type GeneratedAnswerCheck =
     };
 
 /**
+ * Validate a general (not knowledge-grounded) answer.
+ *
+ * The general path may talk about everyday things and may mention spraying in
+ * general terms, so it cannot use the citation rule above. What it must still
+ * never do is invent a dose, name an unapproved active ingredient, or claim a
+ * local weather reading the gateway never supplied. Those are the three ways a
+ * helpful general answer becomes unsafe advice.
+ */
+export function validateGeneralAnswer(
+  text: string,
+  options: { weatherSupplied?: boolean } = {},
+): { ok: true } | { ok: false; reason: 'empty' | 'too_long' | 'unsafe_dose' | 'unsafe_weather' } {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return { ok: false, reason: 'empty' };
+  if (trimmed.length > MAX_ANSWER_CHARS) return { ok: false, reason: 'too_long' };
+  /* A reading the device actually supplied may be quoted; a weather claim with
+     no reading behind it is still refused. */
+  if (!options.weatherSupplied && LOCAL_WEATHER.test(trimmed)) {
+    return { ok: false, reason: 'unsafe_weather' };
+  }
+
+  DOSAGE.lastIndex = 0;
+  if ([...trimmed.matchAll(DOSAGE)].length > 0) return { ok: false, reason: 'unsafe_dose' };
+
+  ACTIVE_INGREDIENT.lastIndex = 0;
+  if (ACTIVE_INGREDIENT.test(trimmed)) return { ok: false, reason: 'unsafe_dose' };
+  ACTIVE_INGREDIENT.lastIndex = 0;
+  return { ok: true };
+}
+
+/**
  * Validate model prose against the retrieval that was supplied to it.
  *
  * The bracket citations are checked for identity, not just presence: `[4]` when
@@ -117,6 +148,7 @@ export function validateGeneratedAnswer(
   hits: KnowledgeHit[],
   context: TrustedAiContext,
   query: string,
+  options: { weatherSupplied?: boolean } = {},
 ): GeneratedAnswerCheck {
   const trimmed = text.trim();
   if (trimmed.length === 0) return { ok: false, reason: 'empty' };
@@ -130,7 +162,9 @@ export function validateGeneratedAnswer(
     return { ok: false, reason: 'missing_citation' };
   }
 
-  if (LOCAL_WEATHER.test(trimmed)) return { ok: false, reason: 'unsafe_weather' };
+  if (!options.weatherSupplied && LOCAL_WEATHER.test(trimmed)) {
+    return { ok: false, reason: 'unsafe_weather' };
+  }
 
   DOSAGE.lastIndex = 0;
   const doses = [...trimmed.matchAll(DOSAGE)].map((match) => match[0]);
