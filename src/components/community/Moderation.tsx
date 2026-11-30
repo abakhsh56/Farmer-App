@@ -12,7 +12,7 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 import { useCommunity } from '@/community/CommunityProvider';
-import { AUTHORS, ME, type AuthorId } from '@/data/community';
+import { authorNameOf, ME, type AuthorId } from '@/data/community';
 import {
   ENFORCEMENT,
   REPORT_REASONS,
@@ -39,6 +39,7 @@ export function PostOptions({
   postId,
   commentId,
   author,
+  authorName,
   target,
   reported,
 }: {
@@ -46,6 +47,8 @@ export function PostOptions({
   /** Absent when these are a post's own options. */
   commentId?: string;
   author: AuthorId;
+  /** The farmer's own name, for anyone who is not a seeded author. */
+  authorName?: string;
   target: 'post' | 'comment';
   reported?: ReportReasonId;
 }) {
@@ -56,7 +59,7 @@ export function PostOptions({
   const [reason, setReason] = useState<ReportReasonId | null>(null);
 
   const mine = author === ME;
-  const name = t(AUTHORS[author].nameKey);
+  const name = authorNameOf({ author, authorName }, t);
   const blocked = blockedAuthors.includes(author);
 
   const close = (next: boolean) => {

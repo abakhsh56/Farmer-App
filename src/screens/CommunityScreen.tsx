@@ -4,7 +4,7 @@ import { ErrorState, EmptyState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useCommunity } from '@/community/CommunityProvider';
-import { AUTHORS, FILTERS } from '@/data/community';
+import { FILTERS, seededAuthor } from '@/data/community';
 import { useLocale } from '@/i18n/LocaleProvider';
 import { initialsOf } from '@/lib/initials';
 import { Composer } from '@/components/community/Composer';
@@ -39,8 +39,16 @@ export function CommunityScreen() {
     online,
     unblock,
     viewingStoryId,
+    syncError,
   } = useCommunity();
   const [sheet, setSheet] = useState<'post' | 'story' | null>(null);
+
+  /** A blocked author is named from the post that hid them, or generically. */
+  const blockedName = (entry: { author: string; name?: string }): string => {
+    if (entry.name) return entry.name;
+    const seeded = seededAuthor(entry.author);
+    return seeded ? t(seeded.nameKey) : t('community.author.farmer');
+  };
 
   /*
    * Leaving the tab closes the thread, so coming back lands on the feed — the same
@@ -115,6 +123,18 @@ export function CommunityScreen() {
         </p>
       ) : null}
 
+      {/* A write the backend refused is said out loud: what is on the phone stays
+          on the phone, and a farmer must not be left thinking it reached anyone. */}
+      {online && syncError ? (
+        <p
+          role="status"
+          className="community-fade mt-3 flex gap-2 rounded-md bg-muted px-3 py-2.5 text-body-sm text-muted-foreground"
+        >
+          <TriangleAlert className="size-4 shrink-0" aria-hidden />
+          {t('community.sync.failed')}
+        </p>
+      ) : null}
+
       {/* A block is only honest if it says what it is hiding and can be undone. */}
       {hidden.map((entry) => (
         <p
@@ -122,14 +142,14 @@ export function CommunityScreen() {
           className="mt-3 flex items-center gap-2 rounded-md bg-muted px-3 py-2.5 text-body-sm text-muted-foreground"
         >
           <span className="min-w-0 flex-1 truncate">
-            {t('community.blocked.notice', { name: t(AUTHORS[entry.author].nameKey) })}
+            {t('community.blocked.notice', { name: blockedName(entry) })}
           </span>
           <button
             type="button"
             onClick={() => unblock(entry.author)}
             className="shrink-0 font-medium text-brand"
           >
-            {t('community.action.unblock', { name: t(AUTHORS[entry.author].nameKey) })}
+            {t('community.action.unblock', { name: blockedName(entry) })}
           </button>
         </p>
       ))}

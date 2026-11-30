@@ -1,6 +1,6 @@
 import { Clock, Heart, MessageSquare } from 'lucide-react';
 import { useCommunity } from '@/community/CommunityProvider';
-import { AUTHORS, bodyText, ME, type AuthorId, type Post } from '@/data/community';
+import { authorIsExpert, authorNameOf, bodyText, ME, type AuthorId, type Post } from '@/data/community';
 import { formatNumber } from '@/i18n/format';
 import { useLocale } from '@/i18n/LocaleProvider';
 import { PostOptions } from './Moderation';
@@ -39,7 +39,7 @@ export function PostCard({ post }: { post: Post }) {
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <AuthorLine
-              author={post.author}
+              entry={post}
               meta={postMeta(
                 { topics: post.topics, place: post.place, createdAt: post.createdAt, mine },
                 now,
@@ -49,6 +49,7 @@ export function PostCard({ post }: { post: Post }) {
           <PostOptions
             postId={post.id}
             author={post.author}
+            authorName={post.authorName}
             target="post"
             reported={post.reported}
           />
@@ -79,18 +80,24 @@ export function PostCard({ post }: { post: Post }) {
   }
 
   return (
-    <li className="rounded-lg border border-border bg-card p-3.5">
+    <li className="community-enter rounded-lg border border-border bg-card p-3.5 transition-shadow duration-200">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <AuthorLine
-            author={post.author}
+            entry={post}
             meta={postMeta(
               { topics: post.topics, place: post.place, createdAt: post.createdAt, mine },
               now,
             )}
           />
         </div>
-        <PostOptions postId={post.id} author={post.author} target="post" reported={post.reported} />
+        <PostOptions
+          postId={post.id}
+          author={post.author}
+          authorName={post.authorName}
+          target="post"
+          reported={post.reported}
+        />
       </div>
 
       {post.pending ? (
@@ -113,13 +120,11 @@ export function PostCard({ post }: { post: Post }) {
 
       {answer ? (
         <div className="mt-2.5 flex gap-2 rounded-md bg-muted p-2.5">
-          <AuthorAvatar author={answer.author} size="sm" />
+          <AuthorAvatar entry={answer} size="sm" />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-body-sm font-medium">
-                {t(AUTHORS[answer.author].nameKey)}
-              </span>
-              <ExpertBadge />
+              <span className="text-body-sm font-medium">{authorNameOf(answer, t)}</span>
+              {authorIsExpert(answer) ? <ExpertBadge /> : null}
             </div>
             <p className="mt-1 line-clamp-2 text-body-sm text-muted-foreground">
               {bodyText(answer.body, t)}
@@ -138,7 +143,10 @@ export function PostCard({ post }: { post: Post }) {
             post.likedByMe ? 'text-brand' : 'text-muted-foreground'
           }`}
         >
-          <Heart className={`size-4 ${post.likedByMe ? 'fill-current' : ''}`} aria-hidden />
+          <Heart
+            className={`size-4 ${post.likedByMe ? 'community-heart fill-current' : ''}`}
+            aria-hidden
+          />
           {formatNumber(post.likes, locale)}
         </button>
 
@@ -180,7 +188,7 @@ function FaceStack({ faces }: { faces: AuthorId[] }) {
             index > 0 ? '-ms-2' : ''
           }`}
         >
-          <AuthorAvatar author={author} size="sm" />
+          <AuthorAvatar entry={{ author }} size="sm" />
         </span>
       ))}
       {faces.length > 2 ? (

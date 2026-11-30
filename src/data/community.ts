@@ -24,7 +24,19 @@ import type { ReportReasonId } from './community-rules';
 
 // ── people ──────────────────────────────────────────────────────────────────
 
-export type AuthorId = 'me' | 'sajid' | 'rafiq' | 'amna' | 'akram' | 'shazia' | 'nadeem';
+/**
+ * The authors the app ships with.
+ *
+ * These ids describe the seeded feed only. A real farmer is identified by their
+ * party uuid, which cannot be written into a union — so `AuthorId` is a string
+ * and everything that renders a name goes through `authorNameOf`, which knows the
+ * difference between a seed (whose name is a catalog key, so it reads in Urdu) and
+ * a farmer on another phone (whose name arrived as text and must be shown as it
+ * is).
+ */
+export type SeedAuthorId = 'me' | 'sajid' | 'rafiq' | 'amna' | 'akram' | 'shazia' | 'nadeem';
+
+export type AuthorId = SeedAuthorId | string;
 
 export type Author = {
   nameKey: MessageKey;
@@ -47,8 +59,70 @@ export const AUTHORS: Record<AuthorId, Author> = {
 /** The farmer using the app. `me` is compared by id, never by name. */
 export const ME: AuthorId = 'me';
 
+/**
+ * A seeded author, or undefined for a farmer on another phone.
+ *
+ * `AUTHORS` is not indexed directly anywhere that renders: the index signature
+ * would type an unknown id as a known author and produce an avatar with no name.
+ */
+export function seededAuthor(author: AuthorId): Author | undefined {
+  return Object.prototype.hasOwnProperty.call(AUTHORS, author) ? AUTHORS[author] : undefined;
+}
+
 export function isExpert(author: AuthorId): boolean {
-  return AUTHORS[author].expert === true;
+  return seededAuthor(author)?.expert === true;
+}
+
+/**
+ * What every rendered entry carries about whoever wrote it.
+ *
+ * `author` is the identity to compare (a seed id, or a party uuid), and the rest
+ * is what the server said about that farmer. They are optional because a post
+ * written on this phone before it syncs has a name and no server row yet.
+ */
+export type AuthorFields = {
+  author: AuthorId;
+  /** The farmer's own name, for anyone who is not a seeded author. */
+  authorName?: string;
+  /** Verified expert, as the server decided — never as the client guessed. */
+  authorExpert?: boolean;
+  /** 0–5 index into the palette, so a farmer keeps one avatar colour. */
+  authorTint?: number;
+  /** The party id, when the entry came from the server. */
+  partyId?: string;
+};
+
+/** The palette a farmer's avatar is picked from, by their stable tint index. */
+export const AUTHOR_TINTS = [
+  'bg-blue-500',
+  'bg-amber-600',
+  'bg-violet-500',
+  'bg-green-600',
+  'bg-red-500',
+  'bg-clay-500',
+] as const;
+
+/** The name to show: this phone's farmer, a seeded neighbour, or a real one. */
+export function authorNameOf(
+  entry: AuthorFields,
+  t: (key: MessageKey) => string,
+): string {
+  if (entry.author === ME) return t('community.author.you');
+  const seeded = seededAuthor(entry.author);
+  if (seeded) return t(seeded.nameKey);
+  return entry.authorName ?? t('community.author.farmer');
+}
+
+export function authorIsExpert(entry: AuthorFields): boolean {
+  return entry.authorExpert ?? seededAuthor(entry.author)?.expert === true;
+}
+
+export function authorTintOf(entry: AuthorFields): string {
+  if (entry.author === ME) return 'bg-brand';
+  const seeded = seededAuthor(entry.author);
+  if (seeded) return seeded.tint;
+  const index = Math.abs(entry.authorTint ?? 0) % AUTHOR_TINTS.length;
+  return AUTHOR_TINTS[index] as string;
 }
 
 // ── what a post is about ────────────────────────────────────────────────────
@@ -129,6 +203,11 @@ export type Attachment = {
   name?: string;
   /** Voice messages only. */
   durationMs?: number;
+  /**
+   * The object path in the `community` bucket, once the file is on the server.
+   * A path is kept because a signed URL expires; the URL is re-signed on load.
+   */
+  mediaPath?: string;
 };
 
 /** Text is either a catalog key (seeded, and so translatable) or the farmer's words. */
@@ -138,9 +217,8 @@ export function bodyText(body: Body, t: (key: MessageKey) => string): string {
   return 'key' in body ? t(body.key) : body.text;
 }
 
-type Entry = {
+type Entry = AuthorFields & {
   id: string;
-  author: AuthorId;
   body: Body;
   createdAt: number;
   attachment?: Attachment;
@@ -154,27 +232,32 @@ type Entry = {
   reported?: ReportReasonId;
   /** Written while offline: saved here, not yet shared. */
   pending?: boolean;
+  /** The server row, once the post has been accepted by the backend. */
+  remoteId?: string;
 };
+
 
 export type Comment = Entry & { parentId: string | null };
 
 export type Post = Entry & {
   kind: PostKind;
   topics: TopicId[];
-  place: PlaceId;
+  /** A seeded place id, or the village label a farmer on another phone typed. */
+  place: PlaceId | string;
   likes: number;
   likedByMe: boolean;
 };
 
 /** A story is the same thing as a post, with a shelf life. */
-export type Story = {
+export type Story = AuthorFields & {
   id: string;
-  author: AuthorId;
   body: Body;
   createdAt: number;
   expiresAt: number;
   attachment?: Attachment;
   seen: boolean;
+  /** The server row, once the story has been accepted by the backend. */
+  remoteId?: string;
 };
 
 export const STORY_LIFETIME_MS = 24 * 60 * 60 * 1000;

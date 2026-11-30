@@ -42,6 +42,18 @@ const USABLE_AGE_MS = 2 * 60 * 60 * 1000;
 const WEATHER_CACHE_MS = 10 * 60 * 1000;
 
 /**
+ * How long one vendor call may take before it is abandoned.
+ *
+ * `fetch` has no timeout of its own, and a phone on a weak cell signal can open a
+ * connection that stalls instead of failing — which is what left the weather card
+ * on its skeleton for as long as the transport felt like waiting. Eight seconds is
+ * longer than this API needs when it is answering at all (about a second) and short
+ * enough that a farmer on 2G reaches the "not available" state instead of a spinner
+ * that never ends.
+ */
+const REQUEST_TIMEOUT_MS = 8_000;
+
+/**
  * WMO 4677 weather codes, as Open-Meteo reports them, reduced to the handful of
  * conditions a farmer's screen needs to name.
  */
@@ -174,12 +186,39 @@ export class OpenMeteoWeatherProvider implements WeatherProvider {
     return `${this.endpoint}?${params.toString()}&${query}`;
   }
 
+  /**
+   * One request, with a deadline.
+   *
+   * `Promise.race` rather than trusting the abort alone: aborting is the polite
+   * half — it stops the bytes and the radio work — but a transport that ignores the
+   * signal would still leave the caller waiting for ever. The race releases the
+   * screen either way, and the abort is what stops a request nobody will read from
+   * running on in the background.
+   */
+  private async request(url: string): Promise<Response> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`Open-Meteo did not answer within ${REQUEST_TIMEOUT_MS / 1000} seconds.`));
+      }, REQUEST_TIMEOUT_MS);
+    });
+
+    try {
+      return await Promise.race([this.fetchImpl(url, { signal: controller.signal }), deadline]);
+    } finally {
+      // Cleared on the answering path too, so a fast reply leaves no timer behind.
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   private async get(
     point: GeoPoint,
     query: string,
     timezone = 'GMT',
   ): Promise<Record<string, unknown>> {
-    const response = await this.fetchImpl(this.url(point, query, timezone));
+    const response = await this.request(this.url(point, query, timezone));
     if (!response.ok) {
       throw new Error(`Open-Meteo answered ${response.status}.`);
     }

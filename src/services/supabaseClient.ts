@@ -40,6 +40,28 @@ export type SupabaseSignUpInput = {
 
 export type SupabaseLike = {
   from: (table: string) => unknown;
+  /**
+   * Object storage: the one place bytes live. Only community media uses it so
+   * far, and it uploads under the farmer's own party id because the bucket's
+   * policy is what refuses anything else.
+   */
+  storage: {
+    from: (bucket: string) => {
+      upload: (
+        path: string,
+        file: Blob,
+        options?: { upsert?: boolean; contentType?: string },
+      ) => Promise<{ data: unknown; error: { message: string } | null }>;
+      createSignedUrls: (
+        paths: string[],
+        expiresIn: number,
+      ) => Promise<{
+        data: Array<{ path: string; signedUrl: string | null; error: string | null }> | null;
+        error: { message: string } | null;
+      }>;
+      remove: (paths: string[]) => Promise<{ error: { message: string } | null }>;
+    };
+  };
   rpc: (
     fn: string,
     args?: Record<string, unknown>,
