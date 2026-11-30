@@ -1,11 +1,14 @@
 import { Image as ImageIcon, Mic, ShieldCheck, TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 import {
-  AUTHORS,
+  authorIsExpert,
+  authorNameOf,
+  authorTintOf,
+  ME,
   PLACES,
   TOPICS,
   type Attachment,
-  type AuthorId,
+  type AuthorFields,
   type PlaceId,
   type TopicId,
 } from '@/data/community';
@@ -22,16 +25,16 @@ import { initialsOf } from '@/lib/initials';
  */
 
 export function AuthorAvatar({
-  author,
+  entry,
   size = 'md',
 }: {
-  author: AuthorId;
+  entry: AuthorFields;
   size?: 'sm' | 'md';
 }) {
   const { t } = useLocale();
-  const { nameKey, tint } = AUTHORS[author];
-  const name = t(nameKey);
-  const me = author === 'me';
+  const name = authorNameOf(entry, t);
+  const tint = authorTintOf(entry);
+  const me = entry.author === ME;
 
   return (
     <span
@@ -63,24 +66,24 @@ export function ExpertBadge() {
  * time every minute, the topic when they edit the post.
  */
 export function AuthorLine({
-  author,
+  entry,
   meta,
   size = 'md',
 }: {
-  author: AuthorId;
+  entry: AuthorFields;
   meta: string;
   size?: 'sm' | 'md';
 }) {
   const { t } = useLocale();
-  const { nameKey, expert } = AUTHORS[author];
+  const expert = authorIsExpert(entry);
 
   return (
     <span className="flex min-w-0 items-center gap-2.5">
-      <AuthorAvatar author={author} size={size} />
+      <AuthorAvatar entry={entry} size={size} />
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-1.5">
           <span className={`truncate ${size === 'sm' ? 'text-body-sm' : 'text-body'} font-medium`}>
-            {t(nameKey)}
+            {authorNameOf(entry, t)}
           </span>
           {expert ? <ExpertBadge /> : null}
         </span>
@@ -99,7 +102,7 @@ export function usePostMeta() {
   const { t } = useLocale();
 
   return (
-    input: { topics: TopicId[]; place: PlaceId; createdAt: number; mine?: boolean },
+    input: { topics: TopicId[]; place: PlaceId | string; createdAt: number; mine?: boolean },
     now: number,
   ) => {
     const topic = TOPICS.find((entry) => entry.id === input.topics[0]);

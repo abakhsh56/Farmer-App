@@ -504,6 +504,8 @@ export const en = {
 
   'community.offline':
     'You are offline. Your post is saved on this phone and shared when you are back on the network.',
+  'community.sync.failed':
+    'Not sent yet — the community service refused it. It is still on this phone.',
   'community.pending': 'Waiting to send',
   'community.posted': 'Posted',
   'community.replied': 'Reply posted',
@@ -1179,6 +1181,8 @@ export const en = {
   'farmer.cropCount': '{count} crops',
   'farmer.noCrops': 'No crops yet',
   'community.author.you': 'You',
+  // A farmer on another phone whose real name did not arrive with the entry.
+  'community.author.farmer': 'Farmer',
 
   /* Credential sheet — number or email, then password, or a new account. */
 
@@ -2095,6 +2099,7 @@ export const ur: Record<MessageKey, string> = {
   'community.empty.showAll': 'سب پوسٹیں دکھائیں',
 
   'community.offline': 'آپ آف لائن ہیں۔ آپ کی پوسٹ اسی فون میں محفوظ ہے اور نیٹ ورک آنے پر شیئر ہو جائے گی۔',
+  'community.sync.failed': 'ابھی نہیں بھیجا گیا — کمیونٹی سروس نے انکار کیا۔ یہ اب بھی اسی فون میں محفوظ ہے۔',
   'community.pending': 'بھیجنے کا انتظار',
   'community.posted': 'شیئر ہو گیا',
   'community.replied': 'جواب شیئر ہو گیا',
@@ -2710,6 +2715,7 @@ export const ur: Record<MessageKey, string> = {
   'farmer.cropCount': '{count} فصلیں',
   'farmer.noCrops': 'ابھی کوئی فصل نہیں',
   'community.author.you': 'آپ',
+  'community.author.farmer': 'کسان',
 
 
   'credential.contactLabel': 'نمبر یا ای میل',

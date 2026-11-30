@@ -1,7 +1,7 @@
 import { Plus, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useCommunity } from '@/community/CommunityProvider';
-import { AUTHORS, bodyText, type AuthorId, type Story } from '@/data/community';
+import { bodyText, seededAuthor, type AuthorId, type Story } from '@/data/community';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { initialsOf } from '@/lib/initials';
@@ -25,8 +25,19 @@ const RING_LABEL: Partial<Record<AuthorId, MessageKey>> = {
   me: 'community.you',
 };
 
-function labelKeyFor(story: Story): MessageKey {
-  return RING_LABEL[story.author] ?? AUTHORS[story.author].nameKey;
+/**
+ * The short name under a ring.
+ *
+ * Seeded stories have their own one-word labels; a farmer on another phone has
+ * the name they registered with, which is not a catalog key and must not be run
+ * through one.
+ */
+function labelFor(story: Story, t: (key: MessageKey) => string): string {
+  const short = RING_LABEL[story.author];
+  if (short) return t(short);
+  const seeded = seededAuthor(story.author);
+  if (seeded) return t(seeded.nameKey);
+  return story.authorName ?? t('community.author.farmer');
 }
 
 export function StoryRow({ onAdd }: { onAdd: () => void }) {
@@ -51,20 +62,20 @@ export function StoryRow({ onAdd }: { onAdd: () => void }) {
         <li key={story.id} className="shrink-0 text-center">
           <button
             type="button"
-            aria-label={t('community.story.viewer', { name: t(labelKeyFor(story)) })}
+            aria-label={t('community.story.viewer', { name: labelFor(story, t) })}
             onClick={() => openStory(story.id)}
-            className={`grid size-14 place-items-center rounded-full p-[2.5px] ${
-              story.seen ? 'bg-ink-200' : 'bg-gradient-to-br from-brand to-clay-800'
+            className={`community-ring grid size-14 place-items-center rounded-full p-[2.5px] transition-transform duration-200 hover:scale-[1.04] ${
+              story.seen ? 'community-ring-read bg-ink-200' : 'bg-gradient-to-br from-brand to-clay-800'
             }`}
           >
             <span className="grid size-full place-items-center rounded-full bg-card p-[2px]">
               <span className="grid size-full place-items-center rounded-full bg-brand-soft text-body-sm text-brand">
-                {initialsOf(t(AUTHORS[story.author].nameKey))}
+                {initialsOf(labelFor(story, t))}
               </span>
             </span>
           </button>
           <span className="mt-1 block text-caption text-muted-foreground">
-            {t(labelKeyFor(story))}
+            {labelFor(story, t)}
           </span>
         </li>
       ))}
@@ -152,8 +163,8 @@ export function StoryViewer() {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={t('community.story.viewer', { name: t(labelKeyFor(story)) })}
-      className="fixed inset-0 z-50 flex justify-center bg-ink-950/95"
+      aria-label={t('community.story.viewer', { name: labelFor(story, t) })}
+      className="community-fade fixed inset-0 z-50 flex justify-center bg-ink-950/95"
     >
       <div className="flex w-full max-w-[430px] flex-col p-4">
         <div className="flex gap-1.5">
@@ -178,10 +189,10 @@ export function StoryViewer() {
 
         <div className="mt-3 flex items-center gap-2.5">
           <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white/15 text-body-sm text-cream-50">
-            {initialsOf(t(AUTHORS[story.author].nameKey))}
+            {initialsOf(labelFor(story, t))}
           </span>
           <span className="min-w-0 flex-1 truncate text-body font-medium text-cream-50">
-            {t(labelKeyFor(story))}
+            {labelFor(story, t)}
           </span>
           <button
             type="button"

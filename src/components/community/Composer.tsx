@@ -9,7 +9,14 @@ import { useCommunity } from '@/community/CommunityProvider';
 import { maxLengthFor } from '@/community/store';
 import { checkAttachment, isEmpty, isTooLong } from '@/community/validate';
 import { useSession } from '@/session/SessionProvider';
-import { AUTHORS, KINDS, PLACES, TOPICS, type PlaceId, type TopicId } from '@/data/community';
+import {
+  authorNameOf,
+  KINDS,
+  PLACES,
+  TOPICS,
+  type PlaceId,
+  type TopicId,
+} from '@/data/community';
 import { ASK_TIPS, ATTACHMENT_MAX_BYTES, VOICE_MAX_MS } from '@/data/community-rules';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
@@ -305,7 +312,7 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
         {parent ? (
           <p className="flex items-center gap-2 text-label text-muted-foreground">
             <span className="truncate">
-              {t('community.reply.to', { name: t(AUTHORS[parent.author].nameKey) })}
+              {t('community.reply.to', { name: authorNameOf(parent, t) })}
             </span>
             <button
               type="button"
@@ -371,7 +378,9 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
       ) : null}
 
       <label className="sr-only" htmlFor={`community-${mode}`}>
-        {mode === 'story' ? t('community.story.placeholder') : placeholderKey(draft.kind)}
+        {mode === 'story'
+          ? t('community.story.placeholder')
+          : t(placeholderKey(draft.kind))}
       </label>
       <textarea
         id={`community-${mode}`}

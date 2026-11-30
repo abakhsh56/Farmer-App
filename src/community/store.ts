@@ -1,5 +1,4 @@
 import {
-  AUTHORS,
   createSeed,
   createSeedComments,
   isExpert,
@@ -222,14 +221,20 @@ export function visibleStories(state: CommunityState, now: number): Story[] {
 /** Posts hidden from the feed by a block, per author, so the block is reversible. */
 export function hiddenByBlock(
   state: CommunityState,
-): Array<{ author: AuthorId; count: number }> {
+): Array<{ author: AuthorId; count: number; name?: string }> {
   return state.blocked
-    .map((author) => ({
-      author,
-      count: state.posts.filter(
+    .map((author) => {
+      const posts = state.posts.filter(
         (post) => post.author === author && matchesFilter(state.filter, post),
-      ).length,
-    }))
+      );
+      return {
+        author,
+        count: posts.length,
+        /* A farmer on another phone has no catalog key, so their name has to
+           travel with what is being hidden. */
+        name: posts.find((post) => post.authorName)?.authorName,
+      };
+    })
     .filter((entry) => entry.count > 0);
 }
 
@@ -569,8 +574,13 @@ function reviveAttachment(value: unknown): Attachment | undefined {
   };
 }
 
+/**
+ * Any non-empty id is an author now: a seed key, or a party uuid that arrived
+ * with a post from the server. The old guard accepted only the seven seeded ids,
+ * which would have silently dropped every real farmer's post on the next launch.
+ */
 function isAuthorId(value: unknown): value is AuthorId {
-  return typeof value === 'string' && value in AUTHORS;
+  return typeof value === 'string' && value.length > 0;
 }
 
 function reviveEntry(value: unknown): (Omit<Comment, 'parentId'> & { parentId?: unknown }) | null {
@@ -587,6 +597,13 @@ function reviveEntry(value: unknown): (Omit<Comment, 'parentId'> & { parentId?: 
   return {
     id: entry.id,
     author: entry.author,
+    // Carried through the phone's copy too: a farmer's name is not derivable from
+    // their uuid, so dropping these on reload renames them to "Farmer".
+    authorName: typeof entry.authorName === 'string' ? entry.authorName : undefined,
+    authorExpert: entry.authorExpert === true ? true : undefined,
+    authorTint: typeof entry.authorTint === 'number' ? entry.authorTint : undefined,
+    partyId: typeof entry.partyId === 'string' ? entry.partyId : undefined,
+    remoteId: typeof entry.remoteId === 'string' ? entry.remoteId : undefined,
     body,
     createdAt: entry.createdAt,
     attachment: reviveAttachment(entry.attachment),
@@ -657,6 +674,10 @@ function reviveStory(value: unknown): Story | null {
   return {
     id: raw.id,
     author: raw.author,
+    authorName: typeof raw.authorName === 'string' ? raw.authorName : undefined,
+    authorExpert: raw.authorExpert === true ? true : undefined,
+    authorTint: typeof raw.authorTint === 'number' ? raw.authorTint : undefined,
+    partyId: typeof raw.partyId === 'string' ? raw.partyId : undefined,
     body,
     createdAt: raw.createdAt,
     expiresAt: raw.expiresAt,

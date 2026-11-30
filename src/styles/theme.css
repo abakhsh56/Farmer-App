@@ -542,6 +542,65 @@
 /* The microphone while it is recording: a ring that leaves, not a colour that
    blinks — a blink reads as an error, and this is the one state where the phone
    is doing exactly what was asked. */
+/*
+ * The community feed's own three, and no more.
+ *
+ * A post or a reply rises into place the same way a message does — the vocabulary
+ * is the product's, not a second one invented for a new screen. A heart pops
+ * once when it is filled, because a like is the one interaction on this feed whose
+ * only feedback would otherwise be a number changing by one. The story ring
+ * breathes slowly while a story is unread, so "new" reads at a glance without a
+ * badge.
+ *
+ * All three are switched off for a person who asked their phone for less motion.
+ */
+@keyframes community-heart-pop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.35);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes community-ring-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.03);
+  }
+}
+
+.community-enter {
+  animation: rise 240ms var(--ease-soft) both;
+}
+
+.community-fade {
+  animation: fade 180ms ease-out both;
+}
+
+.community-heart {
+  animation: community-heart-pop 320ms var(--ease-soft);
+}
+
+.community-ring:not(.community-ring-read) {
+  animation: community-ring-breathe 4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .community-enter,
+  .community-fade,
+  .community-heart,
+  .community-ring {
+    animation: none;
+  }
+}
+
 @keyframes mic-pulse {
   0% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 45%, transparent);
