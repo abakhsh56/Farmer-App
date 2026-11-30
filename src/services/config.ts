@@ -43,7 +43,9 @@ import { resolveShopEnvironment } from './shopEnvironments';
  *
  * · `supabase` — the normalised `weather_readings` table, filled by the ingest
  *   function. The destination, because the UI and the assistant then read the
- *   same stored reading.
+ *   same stored reading. It is never asked alone: `ChainedWeatherProvider`
+ *   falls back to Open-Meteo when the table has no fresh row, which is what
+ *   keeps weather on screen when the ingest has not run for this cell.
  * · `open-meteo` — the vendor directly, from the client. Keyless, so live weather
  *   works before any account exists; chosen explicitly rather than guessed.
  * · `development` — the fixture, which is what the tests run against.
