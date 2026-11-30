@@ -93,8 +93,13 @@ export function DealersScreen({
   onSectionChange,
 }: {
   onOpenChat: (dealerKey: string) => void;
-  /** Opens the conversation with one shop on the dealer's own platform. */
-  onOpenShopChat: (shopId: string) => void;
+  /**
+   * Opens the conversation with one shop on the dealer's own platform.
+   *
+   * The row's own name travels with the tap: a conversation opened before the shop
+   * network has described it would otherwise be headed "Shop".
+   */
+  onOpenShopChat: (shopId: string, name?: string) => void;
   /** Opens the search page — shops and stock, one keyword. */
   onOpenSearch: () => void;
   /** Opens the page where the farmer finds their area by name. */
@@ -134,11 +139,11 @@ export function DealersScreen({
   /* The shop being opened, so its row can say so while the platform answers. */
   const [shopBusy, setShopBusy] = useState<string | null>(null);
 
-  const openShop = async (shopId: string) => {
+  const openShop = async (shopId: string, name: string) => {
     setShopBusy(shopId);
     try {
       await shopApi.openShopConversation(shopId);
-      onOpenShopChat(shopId);
+      onOpenShopChat(shopId, name);
     } finally {
       setShopBusy(null);
     }
@@ -218,7 +223,7 @@ export function DealersScreen({
           <button
             type="button"
             disabled={shopBusy !== null}
-            onClick={() => void openShop(shop.id)}
+            onClick={() => void openShop(shop.id, shop.name)}
             aria-label={t('dealers.chatAria', { name: shop.name })}
             className="grid size-11 shrink-0 place-items-center rounded-full bg-muted disabled:opacity-60"
           >

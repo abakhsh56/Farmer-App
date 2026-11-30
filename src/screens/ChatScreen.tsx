@@ -47,6 +47,15 @@ type Props = {
   onBrowseDealers: () => void;
   /** Opens a shop's own page, which is what its name in the thread header means. */
   onOpenDealer?: (dealerId: string) => void;
+  /**
+   * The name of a shop the farmer tapped, by id.
+   *
+   * A conversation can be opened before the shop network has described it, and then
+   * there is no thread to read a name from — so the screen headed it "Shop" while
+   * the row the farmer tapped said "Mudasir testing shop". The shell knows the name
+   * at the moment of the tap, so it passes it along.
+   */
+  dealerNames?: Record<string, string>;
 };
 
 /**
@@ -61,7 +70,7 @@ type Props = {
  * *and* the clearing of the box, so a farmer who signs in mid-message does not
  * come back to the same words still sitting there.
  */
-export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
+export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props) {
   const { t } = useLocale();
   const { requestIdentity } = useSession();
   const chat = useChat();
@@ -126,8 +135,10 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
       return false;
     }
     const opened = await shop.connectToShop(liveDealerId);
-    if (!opened) setSendError(t('chat.connectFailed'));
-    return opened;
+    /* The shop's own answer, not a generic one: a backend that has not published the
+       no-code door says so, and the code in this sentence is the door that works. */
+    if (!opened.ok) setSendError(opened.message ?? t('chat.connectFailed'));
+    return opened.ok;
   }, [chat.live, liveDealerId, shop, t]);
 
   const photoInput = useRef<HTMLInputElement | null>(null);
@@ -209,6 +220,9 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer }: Props) {
       return /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text) ? null : text;
     };
 
+    /* The row the farmer tapped named the shop before any thread existed. */
+    const fromTap = named(dealerNames?.[dealerId]);
+    if (fromTap) return fromTap;
     const fromConversation = named(
       chat.conversations.find((row) => row.dealerId === dealerId)?.name,
     );
