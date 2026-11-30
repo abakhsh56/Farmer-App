@@ -12,6 +12,8 @@
 //   2. Every .from('table') read in src/ must name a table/view defined
 //      in supabase/migrations/*.sql. (Table reads are checked against
 //      the Farmer DB only; the shop side is reached via fetch/RPC.)
+//      Storage buckets — .storage.from('bucket') — are not tables and are
+//      skipped: they are created by the storage policies, not by DDL.
 //   3. Every import.meta.env.VITE_* read in src/ must be documented in
 //      .env.example (warning only).
 //   4. Migration chain sanity: file count, duplicate version prefixes,
@@ -80,7 +82,8 @@ const srcFiles = await walk(join(ROOT, 'src'));
 let code = '';
 for (const f of srcFiles) code += '\n' + await readFile(f, 'utf8');
 const calledRpcs = findAll(/\.rpc\(\s*['"]([A-Za-z0-9_]+)['"]/g, code);
-const readTables = findAll(/\.from\(\s*['"]([A-Za-z0-9_]+)['"]/g, code);
+const tableCode = code.replace(/\.storage\s*\.from\(/g, '.bucket(');
+const readTables = findAll(/\.from\(\s*['"]([A-Za-z0-9_]+)['"]/g, tableCode);
 const usedVars = findAll(/import\.meta\.env\.(VITE_[A-Z0-9_]+)/g, code);
 const remoteRefs = findAll(/\b(search_marketplace|farmer_api_[a-z_]+)\b/g, code);
 
