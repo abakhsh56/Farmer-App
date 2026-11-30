@@ -187,7 +187,7 @@ type ShopApiValue = {
    * it without going to the counter first, so this is the entry that does that.
    * `false` means the shop has not published that door — the code still works.
    */
-  connectToShop: (shopId: string) => Promise<boolean>;
+  connectToShop: (shopId: string) => Promise<ShopSendResult>;
   joinWithLink: (link: string) => Promise<boolean>;
   forget: () => void;
   /**
@@ -692,14 +692,12 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
    * the realtime topic all follow exactly as they do after a join.
    */
   const connectToShop = useCallback(
-    async (shopId: string): Promise<boolean> => {
-      if (!configured) return false;
+    async (shopId: string): Promise<ShopSendResult> => {
+      if (!configured) return { ok: false, message: null };
       if (!identity) {
-        setFailure({
-          kind: 'validation',
-          message: 'Messaging a shop needs a phone number on this account.',
-        });
-        return false;
+        const message = 'Messaging a shop needs a phone number on this account.';
+        setFailure({ kind: 'validation', message });
+        return { ok: false, message };
       }
 
       setBusy(true);
@@ -707,8 +705,19 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       try {
         const result = await farmerOpenShop(identity, shopId);
         if (!result.ok) {
-          setFailure({ kind: result.error, message: result.message });
-          return false;
+          /*
+           * A shop backend that has not published the no-code door answers
+           * `PGRST202`, and PostgREST spells that as "could not find the function"
+           * — a sentence about a deployment, not about this farmer or this shop.
+           * The true thing to tell him is that this shop has not opened itself to
+           * direct messages yet, which is also what makes the code door the answer.
+           */
+          const message =
+            result.error === 'unavailable'
+              ? 'This shop has not switched on direct messages yet. Ask the shop for an invite code.'
+              : result.message;
+          setFailure({ kind: result.error, message });
+          return { ok: false, message };
         }
 
         const row = firstRow(result.data) ?? {};
@@ -716,17 +725,15 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
         if (!token) {
           /* Already connected to this shop: the credential that works is kept. */
           const existing = current.current;
-          if (existing) return await load(existing.token);
-          setFailure({
-            kind: 'not-found',
-            message: 'The shop did not answer with a connection.',
-          });
-          return false;
+          if (existing) return { ok: await load(existing.token), message: null };
+          const message = 'The shop did not answer with a connection.';
+          setFailure({ kind: 'not-found', message });
+          return { ok: false, message };
         }
 
         activeShop.current = shopId;
         setActiveShopId(shopId);
-        return await adopt(token);
+        return { ok: await adopt(token), message: null };
       } finally {
         setBusy(false);
       }
@@ -1073,11 +1080,21 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
        * (`farmer_api_open_shop`, the same door the composer uses) and run the rest
        * of this against the credential that answers.
        */
-      if (!current.current?.token && !(await connectToShop(shopId))) return false;
-      const token = current.current?.token;
-      if (!token) return false;
+      /*
+       * The shop is named before anything is attempted. The header and the composer
+       * both read this, so they point at the shop the farmer tapped even when the
+       * shop's backend has not opened the no-code door — which is the case the last
+       * version got wrong: it left the conversation unattached, so the heading fell
+       * back to "Shop" and the send button refused the line.
+       */
       activeShop.current = shopId;
       setActiveShopId(shopId);
+      if (!current.current?.token) {
+        const connected = await connectToShop(shopId);
+        if (!connected.ok) return false;
+      }
+      const token = current.current?.token;
+      if (!token) return false;
       setBusy(true);
       try {
         const opened = await farmerContactShop(token, shopId);

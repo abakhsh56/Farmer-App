@@ -296,7 +296,21 @@ function Shell() {
    * farmer came through. Reading a thread is also what clears its unread count, so
    * the badge reflects something they actually did rather than a timer.
    */
-  const openThread = (dealerId: string) => {
+  /*
+   * The names of shops the farmer has tapped, by id.
+   *
+   * A shop in the dealer list is named before its conversation exists, and the chat
+   * screen had nothing to read a name from until the shop network answered — so it
+   * headed the thread "Shop". The tap carries the name; this keeps it for the life
+   * of the session, in memory only: a name is a label, not a conversation.
+   */
+  const [threadNames, setThreadNames] = useState<Record<string, string>>({});
+  const openThread = (dealerId: string, name?: string) => {
+    if (name) {
+      setThreadNames((current) =>
+        current[dealerId] === name ? current : { ...current, [dealerId]: name },
+      );
+    }
     /*
      * A shop the farmer has not opened yet is opened at the shop's side first.
      *
@@ -503,8 +517,8 @@ function Shell() {
             section={shopSection}
             onSectionChange={setShopSection}
             onOpenChat={openThread}
-            onOpenShopChat={(shopId) => {
-              openThread(shopId);
+            onOpenShopChat={(shopId, name) => {
+              openThread(shopId, name);
               setTab('chat');
             }}
             onOpenSearch={() => setView('search')}
@@ -520,7 +534,11 @@ function Shell() {
           <AssistantScreen onBack={() => setTab('home')} />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'chat' ? (
-          <ChatScreen onBrowseDealers={() => setTab('dealers')} onOpenDealer={openDealer} />
+          <ChatScreen
+            onBrowseDealers={() => setTab('dealers')}
+            onOpenDealer={openDealer}
+            dealerNames={threadNames}
+          />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'community' ? <CommunityScreen /> : null}
       </main>
