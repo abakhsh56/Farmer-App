@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { deliveryOf } from '@/chat/messageStatus';
 import { normaliseMe, normaliseThread } from './types';
 
 /**
@@ -134,6 +135,48 @@ describe('normaliseThread', () => {
     });
     expect(parsed.messages[0]?.readAt).toBe('2026-11-01T10:00:00Z');
     expect(parsed.messages[1]?.readAt).toBeUndefined();
+  });
+
+  /*
+   * The regression this pair exists for.
+   *
+   * A shop can answer the newest message without having opened the ones above it,
+   * and ticks are decided by `deliveryOf` from whatever `normaliseThread` made of
+   * the shop's rows. Both cases parse the same two rows; only the shop's own read
+   * field differs, so a failure says which half of the rule broke: re-adding a
+   * reply-implies-read pass fails the first, and dropping the receipt fails the
+   * second.
+   */
+  describe('the blue tick is a receipt, not a reply', () => {
+    const asked = {
+      id: 'm1',
+      direction: 'farmer',
+      body: 'Cotton ka rate?',
+      created_at: '2026-11-01T09:00:00Z',
+    };
+    const reply = {
+      id: 'm2',
+      direction: 'owner',
+      body: 'Rs 9,200',
+      created_at: '2026-11-01T11:00:00Z',
+    };
+
+    it('leaves the earlier line grey when a later dealer reply is all that arrived', () => {
+      const [first, answer] = normaliseThread({ messages: [asked, reply] }).messages;
+      expect(first?.readAt).toBeUndefined();
+      /* Delivered — the shop stored it — but grey: a reply is not a receipt. */
+      expect(first && deliveryOf(first)).toBe('delivered');
+      /* The shop's own message has no state to show the farmer. */
+      expect(answer && deliveryOf(answer)).toBeNull();
+    });
+
+    it('turns that same line blue when the shop publishes its read', () => {
+      const [first] = normaliseThread({
+        messages: [{ ...asked, read_at: '2026-11-01T10:00:00Z' }, reply],
+      }).messages;
+      expect(first?.readAt).toBe('2026-11-01T10:00:00Z');
+      expect(first && deliveryOf(first)).toBe('read');
+    });
   });
 
   it('drops a message with no body instead of drawing an empty bubble', () => {
