@@ -29,7 +29,7 @@ import {
   farmerMe,
   farmerNotifications,
   farmerContactShop,
-  farmerOpenShop,
+  farmerStart,
   farmerRequestVisit,
   farmerSendMessage,
   farmerShops,
@@ -703,7 +703,7 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       setBusy(true);
       setFailure(null);
       try {
-        const result = await farmerOpenShop(identity, shopId);
+        const result = await farmerStart(identity);
         if (!result.ok) {
           /*
            * A shop backend that has not published the no-code door answers
@@ -714,7 +714,7 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
            */
           const message =
             result.error === 'unavailable'
-              ? 'This shop has not switched on direct messages yet. Ask the shop for an invite code.'
+              ? 'The shop network is not answering new conversations right now. Ask the shop for an invite code, or try again later.'
               : result.message;
           setFailure({ kind: result.error, message });
           return { ok: false, message };
@@ -1077,7 +1077,7 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
        * used to give up right here — so the first tap on a shop in the dealer list
        * opened a thread with no shop behind it: headed "Shop", and refusing every
        * send. The shop the farmer tapped is the introduction, so connect first
-       * (`farmer_api_open_shop`, the same door the composer uses) and run the rest
+       * (`farmer_api_start`: his own phone number, no shop code) and run the rest
        * of this against the credential that answers.
        */
       /*
