@@ -228,26 +228,25 @@ export function farmerContactShop(token: string, shopId: string) {
 }
 
 /**
- * Opens a conversation with a shop the farmer picked himself, with no code.
+ * The farmer's own identity on the shop's side, with no shop and no code.
  *
- * This is the shop's no-code entry. The farmer is identified by the phone number
- * his account already has — the same two facts a join records — and the shop he
- * tapped is the one the conversation is with, so nothing has to be typed and
- * nothing has to be scanned. It answers the same `token` a join code does, which
- * is why every call after it is unchanged.
+ * This is the door a farmer who found a shop on the map walks through: the phone
+ * number on his account is who he is, and no sticker, code or invitation is
+ * involved. The answer carries the same `token` a join code issues, which is why
+ * every call after it is unchanged — and why `farmer_api_contact_shop` can then
+ * open the conversation with whichever shop he tapped.
  *
- * A shop backend that has not published this call answers `PGRST202`, which reads
- * as `unavailable` here: the app says the shop has not opened itself to direct
- * messages, and the code path still works.
+ * The token is returned once, on the first call. A later call from the same phone
+ * answers `already_connected: true` with `token: null`, because the shop keeps only
+ * a hash of it — so the app stores what it is given.
  */
-export function farmerOpenShop(
+export function farmerStart(
   identity: FarmerIdentity,
-  shopId: string,
   config: ShopApiConfig = serviceConfig.shopApi,
 ) {
   return callShopRpc<unknown>(
-    'farmer_api_open_shop',
-    { p_phone: identity.phone, p_name: identity.name, p_shop_id: shopId },
+    'farmer_api_start',
+    { p_phone: identity.phone, p_name: identity.name, p_village: identity.village ?? null },
     config,
   );
 }
