@@ -1065,6 +1065,15 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
    */
   const openShopConversation = useCallback(
     async (shopId: string): Promise<boolean> => {
+      /*
+       * A farmer who has never messaged anybody has no credential yet, and this
+       * used to give up right here — so the first tap on a shop in the dealer list
+       * opened a thread with no shop behind it: headed "Shop", and refusing every
+       * send. The shop the farmer tapped is the introduction, so connect first
+       * (`farmer_api_open_shop`, the same door the composer uses) and run the rest
+       * of this against the credential that answers.
+       */
+      if (!current.current?.token && !(await connectToShop(shopId))) return false;
       const token = current.current?.token;
       if (!token) return false;
       activeShop.current = shopId;
@@ -1084,7 +1093,7 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
         setBusy(false);
       }
     },
-    [expire, load],
+    [connectToShop, expire, load],
   );
 
   /** The conversation the Chat screen has open. */
