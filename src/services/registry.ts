@@ -43,6 +43,7 @@ import {
 import { MarketplaceDealerProvider } from './providers/marketplace';
 import { ChainedDealerProvider } from './providers/fallback';
 import { OpenMeteoWeatherProvider } from './providers/openMeteo';
+import { ChainedWeatherProvider } from './providers/weatherChain';
 import { SupabaseOtpProvider } from './providers/supabaseAuth';
 import { DemoOtpProvider } from './providers/demoAuth';
 import { demoAuth, type DemoAuthConfig } from './demoAuth';
@@ -102,10 +103,17 @@ export function createServices(
    * branches later. The normalised table is preferred when there is a backend;
    * the vendor directly is the keyless path; the fixture is what the tests and an
    * unconfigured build use.
+   *
+   * The normalised table is never asked alone. It is a table some other process
+   * has to keep warm, and its forecast feed has never been deployed, so reading
+   * only that source is what made "weather is not working" return in every
+   * environment: an empty cell answer looked exactly like a dead service. The
+   * chain asks the table first and Open-Meteo second, so a farmer always gets a
+   * live reading and the card still names the source that answered.
    */
   const weather: WeatherProvider =
     config.weather.provider === 'supabase'
-      ? new SupabaseWeatherProvider()
+      ? new ChainedWeatherProvider([new SupabaseWeatherProvider(), new OpenMeteoWeatherProvider()])
       : config.weather.provider === 'open-meteo'
         ? new OpenMeteoWeatherProvider()
         : new DevelopmentWeatherProvider();

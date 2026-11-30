@@ -5,6 +5,7 @@ import {
   DevelopmentWeatherProvider,
 } from './providers/develop';
 import { OpenMeteoWeatherProvider } from './providers/openMeteo';
+import { ChainedWeatherProvider } from './providers/weatherChain';
 import { isWeatherStale, isWeatherUsable, type GeoPoint } from './types';
 
 /**
@@ -265,6 +266,18 @@ describe('Open-Meteo provider', () => {
     expect(
       createServices({ ...base, weather: { provider: 'development' } }).weather,
     ).toBeInstanceOf(DevelopmentWeatherProvider);
+
+    /*
+     * The regression guard for the failure that kept coming back. A build with a
+     * backend used to ask the stored `weather_readings` table *alone*, so an
+     * ingest that had not run for the farmer's cell, or its never-deployed
+     * forecast feed, read on the phone as "weather is not available" forever.
+     * The table must always be asked together with Open-Meteo.
+     */
+    const chained = createServices({ ...base, weather: { provider: 'supabase' } }).weather;
+    expect(chained).toBeInstanceOf(ChainedWeatherProvider);
+    expect(chained.name).toContain('Supabase normalised weather');
+    expect(chained.name).toContain('Open-Meteo');
   });
 });
 
