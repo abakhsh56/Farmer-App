@@ -1,20 +1,29 @@
 #!/usr/bin/env node
 /**
- * Two farmers, one feed — checked against the local stack.
+ * Two farmers, one feed — checked against the local stack, or an environment.
  *
  * This is the check the SQL probe cannot make: it goes over HTTP with two real
  * access tokens, through the same endpoints `supabase-js` uses, and asserts what
- * each phone is allowed to see. It is the dev-only counterpart of
- * `verify-environments.mjs`, and it follows the same two rules:
+ * each phone is allowed to see. It follows the same two rules as
+ * `verify-environments.mjs`:
  *
- *   · every row it creates is removed by id in the same run, including with the
- *     service key, so a probe never leaves content in a feed;
- *   · it refuses to run against anything but 127.0.0.1.
+ *   · every row it creates is removed by id in the same run — with the service
+ *     key where that is available, and through the author's own withdraw calls
+ *     where it is not;
+ *   · it names its target, so it cannot reach an environment by accident.
  *
- * Usage: node scripts/verify-community-live.mjs
+ * Usage:
+ *   node scripts/verify-community-live.mjs                 # the local stack
+ *   node scripts/verify-community-live.mjs --staging       # the staging project
+ *   node scripts/verify-community-live.mjs --production    # the live project
+ *
+ * Running it against an environment publishes one post, one reply and one story
+ * as that environment's two test farmers, then withdraws them. A story has no
+ * withdraw call: it is left to expire the way a farmer's story does.
  */
 
 import { execFileSync } from 'node:child_process';
+import { backendFor } from '../src/services/appEnvironments.ts';
 
 const failures = [];
 const results = [];
@@ -33,14 +42,50 @@ function status() {
   return JSON.parse(raw);
 }
 
-const env = status();
-const API = env.API_URL;
-const ANON = env.ANON_KEY;
-const SERVICE = env.SERVICE_ROLE_KEY;
+/** Service-role key for a hosted project, when this machine is signed in to it. */
+function serviceKeyFor(ref) {
+  try {
+    const raw = execFileSync(`npx --yes supabase@2 projects api-keys --project-ref ${ref} -o json`, {
+      encoding: 'utf8',
+      shell: true,
+    });
+    const list = JSON.parse(raw.slice(raw.indexOf('[')));
+    return list.find((entry) => entry.name === 'service_role')?.api_key ?? null;
+  } catch {
+    return null;
+  }
+}
 
-if (!/^http:\/\/(127\.0\.0\.1|localhost):/.test(API)) {
-  console.error(`refusing to run against ${API}: this probe is dev-only`);
+const target = (process.argv.slice(2).find((value) => value.startsWith('--')) ?? '--dev').slice(2);
+if (!['dev', 'staging', 'production'].includes(target)) {
+  console.error(`unknown target "${target}": use --dev, --staging or --production`);
   process.exit(1);
+}
+
+let API;
+let ANON;
+let SERVICE = null;
+
+if (target === 'dev') {
+  const env = status();
+  API = env.API_URL;
+  ANON = env.ANON_KEY;
+  SERVICE = env.SERVICE_ROLE_KEY;
+  if (!/^http:\/\/(127\.0\.0\.1|localhost):/.test(API)) {
+    console.error(`refusing to run against ${API}: --dev means the local stack`);
+    process.exit(1);
+  }
+} else {
+  /* The same table the build reads, so this cannot pass against a project the
+     app would not actually use. */
+  const backend = backendFor(target);
+  if (!backend) {
+    console.error(`no ${target} backend is configured in src/services/appEnvironments.ts`);
+    process.exit(1);
+  }
+  API = backend.url;
+  ANON = backend.key;
+  SERVICE = serviceKeyFor(new URL(API).hostname.split('.')[0]);
 }
 
 async function call(path, { method = 'GET', body, token = ANON, headers = {} } = {}) {
@@ -75,6 +120,12 @@ async function rpc(fn, args, token) {
 
 /** Signs one farmer in with the stack's fixed test code, as the app does. */
 async function signIn(phone, code) {
+  /* A hosted project only accepts a code it has just issued; the local stack's
+     test codes verify without asking. */
+  if (target !== 'dev') {
+    const requested = await call('/auth/v1/otp', { method: 'POST', body: { phone, create_user: true } });
+    if (!requested.ok) throw new Error(`otp failed for ${phone}: ${JSON.stringify(requested.body)}`);
+  }
   const verified = await call('/auth/v1/verify', {
     method: 'POST',
     body: { phone, token: code, type: 'sms' },
@@ -225,6 +276,17 @@ async function main() {
   check('reading it marks it seen for B', bStoriesAfter.find((row) => row.story_id === storyId)?.seen === true);
   check('B\'s read does not mark it seen for A', aStoriesAfter.find((row) => row.story_id === storyId)?.seen === false);
 
+  /* ── A can take their own words down ─────────────────────────────────── */
+  let withdrawError = '';
+  try {
+    await rpc('community_withdraw_post', { p_post_id: postId }, a.token);
+  } catch (error) {
+    withdrawError = error.message.slice(0, 160);
+  }
+  check('A can withdraw their own post', !withdrawError, withdrawError);
+  const afterWithdraw = await rpc('community_feed_page', { p_board: null, p_limit: 30, p_before: null }, b.token);
+  check('a withdrawn post leaves the feed', !afterWithdraw.some((row) => row.post_id === postId));
+
   /* ── anonymous callers are refused ─────────────────────────────────────── */
   const anon = await call('/rest/v1/rpc/community_publish', {
     method: 'POST',
@@ -247,7 +309,29 @@ async function main() {
 
 async function cleanup(context) {
   if (!context) return;
-  const { path } = context;
+  const { path, a, b } = context;
+
+  /*
+   * An environment reached over the management API has a service key; one where
+   * that key is not available is cleaned through the author's own calls, so the
+   * same rule still holds — the run removes what it created, by id, and nothing
+   * else.
+   */
+  if (!SERVICE) {
+    for (const id of created.replies) {
+      await rpc('community_withdraw_reply', { p_reply_id: id }, b.token).catch(() => {});
+    }
+    for (const id of created.posts) {
+      await rpc('community_withdraw_post', { p_post_id: id }, a.token).catch(() => {});
+    }
+    if (path) {
+      await call(`/storage/v1/object/community/${path}`, { method: 'DELETE', token: a.token });
+    }
+    if (created.stories.length > 0) {
+      console.log(`note: ${created.stories.length} probe story left to expire (no withdraw call for stories)`);
+    }
+    return;
+  }
 
   /* Every row, by id, and only rows this run created. */
   for (const id of created.replies) {
