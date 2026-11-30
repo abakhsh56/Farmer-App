@@ -85,9 +85,15 @@ jobs:
 
       - name: Build, pack and publish
         env:
-          # A token with write access to the channel repository. Falls back to the
-          # workflow token, which is enough for the staging channel (same repo).
-          GH_TOKEN: ${{ secrets.OTA_TOKEN || secrets.GITHUB_TOKEN }}
+          # A token with write access to the channel repository.
+          #
+          # Staging publishes to the repository this workflow runs in, so its own
+          # workflow token is the right credential. `OTA_TOKEN` must not be used
+          # there: a secret belongs to the repository, not to a branch, so the PAT
+          # that dev and production need (Contents: write on `abakhsh56/Farmer-App`)
+          # is also what staging would pick up — and it is read-only here, which is
+          # exactly the 403 that stopped the staging publish.
+          GH_TOKEN: ${{ github.ref_name == 'staging' && secrets.GITHUB_TOKEN || secrets.OTA_TOKEN || secrets.GITHUB_TOKEN }}
           #
           # Which repository's Releases are this environment's channel.
           #

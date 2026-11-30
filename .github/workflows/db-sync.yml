@@ -97,7 +97,10 @@ jobs:
           # On an older CLI the flag was implied by the link, which is why this only
           # appeared once the job stopped being skipped.
           supabase db push --dry-run --remote
-          supabase db push --remote
+          # `--yes` is required from the CLI that verifies the target before
+          # applying: on a runner stdout is not a terminal, so without it the push
+          # stops at "Confirmation required" and exits 1 having changed nothing.
+          supabase db push --remote --yes
 
       # `db push` can exit 0 having applied less than the repo contains (a stamped
       # but missing file, a version clash). Asking the database what it is on is the
