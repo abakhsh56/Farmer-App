@@ -21,6 +21,7 @@ import { useChat } from '@/chat/ChatProvider';
 import { ShopDetailSheet, type ShopDetail } from '@/shop/ShopDetailSheet';
 import { THREAD_META, type ChatMessage } from '@/data/chat';
 import { dealerNameKey } from '@/data/dealers';
+import { formatDealerPhone } from '@/lib/phone';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { initialsOf } from '@/lib/initials';
@@ -56,6 +57,14 @@ type Props = {
    * at the moment of the tap, so it passes it along.
    */
   dealerNames?: Record<string, string>;
+  /**
+   * The numbers those rows showed, by id.
+   *
+   * A conversation is headed the moment it is opened, and the shop network has not
+   * answered for it yet; the row the farmer tapped already had the number, so it
+   * comes along exactly as the name does.
+   */
+  dealerPhones?: Record<string, string>;
 };
 
 /**
@@ -70,7 +79,7 @@ type Props = {
  * *and* the clearing of the box, so a farmer who signs in mid-message does not
  * come back to the same words still sitting there.
  */
-export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props) {
+export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerPhones }: Props) {
   const { t } = useLocale();
   const { requestIdentity } = useSession();
   const chat = useChat();
@@ -265,16 +274,34 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
   }, [chat.live, chat.openThreadKey, pendingNotices]);
 
   const activeConversation = chat.conversations.find((row) => row.dealerId === liveDealerId);
-  const activeShopDetail: ShopDetail = shop.shops.find(
-    (row) => row.shopId === liveDealerId,
-  ) ?? {
-    name: activeConversation?.name ?? nameFor(liveDealerId ?? ''),
-    city: null,
-    locationLabel: null,
-    phone: activeConversation?.phone ?? shop.thread?.shopPhone ?? null,
-    logoUrl: null,
-    isLinked: true,
-  };
+  const tappedPhone = (liveDealerId ? dealerPhones?.[liveDealerId] : null) ?? null;
+  const listedShop = shop.shops.find((row) => row.shopId === liveDealerId) ?? null;
+  /*
+   * The shop shown above the conversation.
+   *
+   * A directory entry with no number is not the last word on the number: the
+   * conversation and the thread carry the same shop's line, and the header used
+   * to stop at the directory — so a shop that published its phone only when the
+   * thread was opened showed a number in the list and "usually replies" in the
+   * conversation the farmer had just come from.
+   */
+  const activeShopDetail: ShopDetail = listedShop
+    ? {
+        ...listedShop,
+        phone:
+          listedShop.phone ??
+          activeConversation?.phone ??
+          shop.thread?.shopPhone ??
+          tappedPhone,
+      }
+    : {
+        name: activeConversation?.name ?? nameFor(liveDealerId ?? ''),
+        city: null,
+        locationLabel: null,
+        phone: activeConversation?.phone ?? shop.thread?.shopPhone ?? tappedPhone,
+        logoUrl: null,
+        isLinked: true,
+      };
 
   const list = chat.conversations;
 
@@ -474,12 +501,12 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
             aria-label={t('dealer.detail.title')}
           >
             <span className="block truncate text-subheading">{nameFor(dealerId)}</span>
-            {activeShopDetail.phone ? (
+            {formatDealerPhone(activeShopDetail.phone) ? (
               <span
                 dir="ltr"
                 className="block truncate text-caption tabular-nums text-muted-foreground"
               >
-                {activeShopDetail.phone}
+                {formatDealerPhone(activeShopDetail.phone)}
               </span>
             ) : (
               <span className="block truncate text-caption text-muted-foreground">
@@ -973,9 +1000,9 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
                     {/* The number the counter is reached on, from the shop's own
                         record. It is how a farmer tells two branches of one business
                         apart in a list of conversations. */}
-                    {phone ? (
+                    {formatDealerPhone(phone ?? dealerPhones?.[dealerId] ?? null) ? (
                       <span className="mt-0.5 block truncate text-caption tabular-nums text-muted-foreground">
-                        {phone}
+                        {formatDealerPhone(phone ?? dealerPhones?.[dealerId] ?? null)}
                       </span>
                     ) : null}
                     <span

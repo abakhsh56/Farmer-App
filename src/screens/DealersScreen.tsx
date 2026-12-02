@@ -99,7 +99,7 @@ export function DealersScreen({
    * The row's own name travels with the tap: a conversation opened before the shop
    * network has described it would otherwise be headed "Shop".
    */
-  onOpenShopChat: (shopId: string, name?: string) => void;
+  onOpenShopChat: (shopId: string, name?: string, phone?: string | null) => void;
   /** Opens the search page — shops and stock, one keyword. */
   onOpenSearch: () => void;
   /** Opens the page where the farmer finds their area by name. */
@@ -139,11 +139,13 @@ export function DealersScreen({
   /* The shop being opened, so its row can say so while the platform answers. */
   const [shopBusy, setShopBusy] = useState<string | null>(null);
 
-  const openShop = async (shopId: string, name: string) => {
+  const openShop = async (shopId: string, name: string, phone: string | null) => {
     setShopBusy(shopId);
     try {
       await shopApi.openShopConversation(shopId);
-      onOpenShopChat(shopId, name);
+      /* The row's own number travels with the tap, for the same reason its name
+         does: the conversation is headed before the shop network has answered. */
+      onOpenShopChat(shopId, name, phone);
     } finally {
       setShopBusy(null);
     }
@@ -223,7 +225,7 @@ export function DealersScreen({
           <button
             type="button"
             disabled={shopBusy !== null}
-            onClick={() => void openShop(shop.id, shop.name)}
+            onClick={() => void openShop(shop.id, shop.name, shop.phone)}
             aria-label={t('dealers.chatAria', { name: shop.name })}
             className="grid size-11 shrink-0 place-items-center rounded-full bg-muted disabled:opacity-60"
           >

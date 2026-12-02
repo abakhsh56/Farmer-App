@@ -305,10 +305,17 @@ function Shell() {
    * of the session, in memory only: a name is a label, not a conversation.
    */
   const [threadNames, setThreadNames] = useState<Record<string, string>>({});
-  const openThread = (dealerId: string, name?: string) => {
+  /* The same for the counter's number: the row that was tapped showed it. */
+  const [threadPhones, setThreadPhones] = useState<Record<string, string>>({});
+  const openThread = (dealerId: string, name?: string, phone?: string | null) => {
     if (name) {
       setThreadNames((current) =>
         current[dealerId] === name ? current : { ...current, [dealerId]: name },
+      );
+    }
+    if (phone) {
+      setThreadPhones((current) =>
+        current[dealerId] === phone ? current : { ...current, [dealerId]: phone },
       );
     }
     /*
@@ -517,8 +524,8 @@ function Shell() {
             section={shopSection}
             onSectionChange={setShopSection}
             onOpenChat={openThread}
-            onOpenShopChat={(shopId, name) => {
-              openThread(shopId, name);
+            onOpenShopChat={(shopId, name, phone) => {
+              openThread(shopId, name, phone);
               setTab('chat');
             }}
             onOpenSearch={() => setView('search')}
@@ -538,6 +545,7 @@ function Shell() {
             onBrowseDealers={() => setTab('dealers')}
             onOpenDealer={openDealer}
             dealerNames={threadNames}
+            dealerPhones={threadPhones}
           />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'community' ? <CommunityScreen /> : null}
