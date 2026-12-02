@@ -137,10 +137,11 @@ Dev gets them from `[auth.sms.test_otp]` in `supabase/config.toml`; staging from
 test farmers cannot be signed in against live data.
 
 That is configuration on the project (`sms_test_otp`), not a code path in the
-app: the app still calls `signInWithOtp` and `verifyOtp`, and the session it gets
-back is a real one, so every row-level policy applies exactly as it does in
-production. Production does not carry the second number, and neither project
-carries a test OTP for any other number.
+app: a new contact or a password reset calls `signInWithOtp` and `verifyOtp`, and
+the session it gets back is a real one, so every row-level policy applies exactly
+as it does in production. A farmer who already has a password signs in with
+`signInWithPassword` and is asked for no code at all. Production does not carry
+the second number, and neither project carries a test OTP for any other number.
 
 ## Production — `swmbmtvwgksicfnfsehg`
 

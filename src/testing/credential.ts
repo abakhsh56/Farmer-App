@@ -2,9 +2,10 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 /**
- * The current credential sheet is contact → six-digit OTP → create account
- * (or password, when the contact already exists). Tests drive that real flow
- * rather than the retired Mobile number / Code / Verify sheet.
+ * The credential sheet, driven the way a farmer drives it: contact → six-digit
+ * code → name and password for a new account (or a password alone, when the
+ * contact already exists — that path asks for no code). These suites run with no
+ * backend, so a contact is always new and the code is the sheet's own placeholder.
  */
 export function developmentCode(): string {
   const hint = screen.getByText(/code is/i).textContent ?? '';
@@ -64,7 +65,9 @@ export async function completeAccount(
   fireEvent.change(await screen.findByLabelText('Create a password', {}, READY), {
     target: { value: password },
   });
-  await userEvent.click(await screen.findByRole('button', { name: 'Create account' }, READY));
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Save password and sign in' }, READY),
+  );
 }
 
 export async function completeSignIn(contact: string): Promise<void> {
