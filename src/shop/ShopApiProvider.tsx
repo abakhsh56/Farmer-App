@@ -1273,12 +1273,19 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
     void (async () => {
       let changed = false;
       for (const entry of queued) {
-        const result = await farmerSendMessage(
+        let result = await farmerSendMessage(
           token,
           entry.body,
           entry.shopId,
           keyedSend.current ? entry.clientId : undefined,
         );
+        /* Same downgrade as an interactive send: a backend older than `0372` has no
+           `p_client_id`, and this line would otherwise be retried and refused on
+           every launch. */
+        if (!result.ok && keyedSend.current && isMissingFunction(result.message)) {
+          keyedSend.current = false;
+          result = await farmerSendMessage(token, entry.body, entry.shopId);
+        }
         if (result.ok || result.error === 'validation') {
           persistPending(settleText(pending.current, entry.clientId));
           changed = true;
