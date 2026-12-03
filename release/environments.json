@@ -30,9 +30,9 @@
         "note": "A static copy of the dev branch for looking at. Its backend was whatever .env.local held when it was built, so it proves layout, never data."
       },
       "ota": {
-        "repo": "abakhsh56/Farmer-App",
+        "repo": "abakhsh565/Farmer-App",
         "tag": "ota-dev",
-        "why": "Pinned to this repository because dev APKs were built to poll it."
+        "why": "The one canonical repository. Every channel publishes here."
       },
       "app": { "id": "pk.agrishop.farmer.dev", "name": "Farmer Dev" },
       "backend": {
@@ -57,7 +57,7 @@
       "ota": {
         "repo": "abakhsh565/Farmer-App",
         "tag": "ota-staging",
-        "why": "The canonical repository. Its workflow token can publish releases here and cannot in abakhsh56."
+        "why": "The one canonical repository. Every channel publishes here."
       },
       "app": { "id": "pk.agrishop.farmer.staging", "name": "Farmer Staging" },
       "backend": { "kind": "cloud", "url": "https://zmyvkwijloqylvftvhvq.supabase.co", "projectRef": "zmyvkwijloqylvftvhvq" },
@@ -75,9 +75,9 @@
         "role": "delivered"
       },
       "ota": {
-        "repo": "abakhsh56/Farmer-App",
+        "repo": "abakhsh565/Farmer-App",
         "tag": "ota-production",
-        "why": "Every installed production app polls this channel; moving it would strand them until a reinstall."
+        "why": "The one canonical repository. Every channel publishes here."
       },
       "app": { "id": "pk.agrishop.farmer", "name": "Farmer" },
       "backend": { "kind": "cloud", "url": "https://swmbmtvwgksicfnfsehg.supabase.co", "projectRef": "swmbmtvwgksicfnfsehg" },

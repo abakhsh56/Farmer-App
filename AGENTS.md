@@ -102,3 +102,18 @@ production mean requests go to `*.supabase.co` under the project ref above.
 | OTA channel | `ota-dev` | `ota-staging` | `ota-production` |
 | APK id | `pk.agrishop.farmer.dev` | `pk.agrishop.farmer.staging` | `pk.agrishop.farmer` |
 | Local check | `npm run check:fast` | `verify:environments -- --staging` | `verify:environments -- --production` |
+
+## 8. There is one repository, and it is `abakhsh565/Farmer-App`
+
+Every push, workflow, OTA channel and release link points at
+**`https://github.com/abakhsh565/Farmer-App`**. That is permanent and is not a
+per-environment choice: `development`, `staging` and `main` are all pushed there,
+and `ota-dev`, `ota-staging` and `ota-production` are all published there.
+
+`abakhsh56/Farmer-App` is a **different account's copy**. It is never pushed to,
+never published to, and never given as the project's repository. The `upstream56`
+remote has been removed from this checkout; do not add it back. The one place the
+choice is recorded is `release/environments.json` (`ota.repo` per environment),
+which `scripts/build-apk.mjs`, `scripts/ota-publish.mjs` and
+`scripts/verify-release.mjs` all read — change it there, never by hand in a
+workflow, and never for one environment only.
