@@ -26,15 +26,16 @@ drift out of date. `docs/ENVIRONMENTS.md` is the long-form explanation.
 | Farmer database | local Docker (`127.0.0.1:54421`) | `zmyvkwijloqylvftvhvq` | `swmbmtvwgksicfnfsehg` |
 | Shop/dealer database | local | `bpybjrjenwccowvtrevu` | `gkswcfljxlutkfdvvqng` |
 
-There is **one** repository: **`abakhsh565/Farmer-App`**. Code, branches, pull
+The farmer app's repository is **`abakhsh56/Farmer-App`**: code, branches, pull
 requests, websites and all three update channels (`ota-dev`, `ota-staging`,
-`ota-production`) live there, and nothing is pushed or published anywhere else.
+`ota-production`). It is the owner's account — the one whose Actions run the
+release workflows and whose Releases the installed APKs poll.
 
-`abakhsh56/Farmer-App` is a different account's copy. It is **not** a deployment
-target: it receives no pushes, publishes no channel, and is never linked as "the"
-repository. The remote that pointed at it has been removed from this checkout, and
+**`abakhsh565/Farmer-App` is pushed alongside it** — the account this checkout
+authenticates as, and a collaborator on the first — so the two copies stay
+identical. A push that lands in only one of them is a mistake.
 `scripts/verify-release.mjs` reads each environment's channel repository from
-`release/environments.json` so a release cannot quietly move.
+`release/environments.json`, so a release cannot quietly move.
 
 ## 2. The one-way path
 
@@ -202,15 +203,15 @@ a last resort and needs explicit approval; it discards everything written since.
    `supabase_migrations` (the verifier already accepts the key), or apply and stamp
    the migration deliberately and record the tip — which is what was done for
    staging (`20261123000100`).
-3. **One OTA repository: `abakhsh565/Farmer-App`.** All three channels
-   (`ota-dev`, `ota-staging`, `ota-production`) are published there by this
+3. **One OTA repository: `abakhsh56/Farmer-App`.** All three channels
+   (`ota-dev`, `ota-staging`, `ota-production`) are published there by that
    repository's own workflow token, so a push to any of the three branches
    publishes its channel and needs no extra secret. `release/environments.json` is
    the single record of which repository each channel uses.
    
-   The older `abakhsh56/Farmer-App` copy is **not** a deployment target: no push, no
-   release, no channel. An APK built before this policy still polls the old URL, and
-   only a new build (`npm run apk:<env>`) moves it onto the current channel — a
-   channel cannot be moved from the server side.
+   Every branch is also pushed to `abakhsh565/Farmer-App`; the two copies stay
+   identical and only `abakhsh56` publishes. An APK built before this policy polls
+   whatever channel URL its build baked in, and only a new build
+   (`npm run apk:<env>`) moves it.
 4. **Production's website is behind `main`.** Deploying it needs approval and is
    prepared with `release:site --env production --approved`.

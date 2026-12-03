@@ -103,17 +103,19 @@ production mean requests go to `*.supabase.co` under the project ref above.
 | APK id | `pk.agrishop.farmer.dev` | `pk.agrishop.farmer.staging` | `pk.agrishop.farmer` |
 | Local check | `npm run check:fast` | `verify:environments -- --staging` | `verify:environments -- --production` |
 
-## 8. There is one repository, and it is `abakhsh565/Farmer-App`
+## 8. The farmer app's repository is `abakhsh56/Farmer-App`
 
 Every push, workflow, OTA channel and release link points at
-**`https://github.com/abakhsh565/Farmer-App`**. That is permanent and is not a
-per-environment choice: `development`, `staging` and `main` are all pushed there,
-and `ota-dev`, `ota-staging` and `ota-production` are all published there.
+**`https://github.com/abakhsh56/Farmer-App`** — the owner's account, whose Actions
+run the release workflows and whose Releases the installed APKs poll.
+`development`, `staging` and `main` all live there, and `ota-dev`, `ota-staging`
+and `ota-production` are all published there.
 
-`abakhsh56/Farmer-App` is a **different account's copy**. It is never pushed to,
-never published to, and never given as the project's repository. The `upstream56`
-remote has been removed from this checkout; do not add it back. The one place the
-choice is recorded is `release/environments.json` (`ota.repo` per environment),
-which `scripts/build-apk.mjs`, `scripts/ota-publish.mjs` and
-`scripts/verify-release.mjs` all read — change it there, never by hand in a
-workflow, and never for one environment only.
+**`abakhsh565/Farmer-App` receives every push as well.** This checkout
+authenticates as that account and it is a collaborator on the first, so the two
+copies stay identical; a push that reaches only one of them is a mistake.
+
+`release/environments.json` (`ota.repo` per environment) is the single record of
+the channel repository. `scripts/build-apk.mjs`, `scripts/ota-publish.mjs` and
+`scripts/verify-release.mjs` all read it — change it there, never per workflow and
+never for one environment only.

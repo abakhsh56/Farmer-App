@@ -5,8 +5,8 @@
  * The channel is a GitHub Release whose assets are rewritten each time, so the
  * URL an installed app polls never changes:
  *
- *   https://github.com/abakhsh565/Farmer-App/releases/download/ota-dev/bundle.zip
- *   https://github.com/abakhsh565/Farmer-App/releases/download/ota-dev/latest.json
+ *   https://github.com/abakhsh56/Farmer-App/releases/download/ota-dev/bundle.zip
+ *   https://github.com/abakhsh56/Farmer-App/releases/download/ota-dev/latest.json
  *
  * Nothing here needs a paid service or a vendor account, and it is the same
  * mechanism for dev, staging and production. `gh` supplies the credentials that
@@ -75,11 +75,11 @@ const tag = CHANNELS[env];
 /**
  * The repository whose Releases are the update channels.
  *
- * One repository, always: `abakhsh565/Farmer-App`. Code, branches, websites and
- * all three update channels live there, and nothing publishes anywhere else. The
- * older `abakhsh56/Farmer-App` copy is not a deployment target and must not be
- * used again — an app that polls it can only be moved by shipping a build that
- * polls this one.
+ * One publishing repository, always: `abakhsh56/Farmer-App`. Code, branches,
+ * websites and all three update channels live there. `abakhsh565/Farmer-App`
+ * receives the same pushes — this checkout authenticates as that account — but it
+ * publishes no release, so a channel published there would be invisible to every
+ * installed app.
  *
  * Named explicitly rather than inferred from `origin`, because a checkout can have
  * extra remotes and `gh` follows them: that is how a release was once asked for on
@@ -90,7 +90,7 @@ const tag = CHANNELS[env];
  * it. `scripts/build-apk.mjs` reads the same variable, which is what keeps a
  * phone's download URL and the release being written the same repository.
  */
-const DEFAULT_REPO = 'abakhsh565/Farmer-App';
+const DEFAULT_REPO = 'abakhsh56/Farmer-App';
 
 function resolveRepo() {
   const configured = (process.env.OTA_RELEASE_REPO ?? '').trim();

@@ -71,7 +71,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # The one repository whose Releases are the update channels.
-          OTA_RELEASE_REPO: abakhsh565/Farmer-App
+          OTA_RELEASE_REPO: abakhsh56/Farmer-App
         run: |
           npx --yes tsx scripts/ota-publish.mjs --env "${{ steps.channel.outputs.env }}" || \
             node scripts/ota-publish.mjs --env "${{ steps.channel.outputs.env }}"
