@@ -60,19 +60,19 @@ const FLAVORS = {
 /**
  * The GitHub repository each flavour's update channel lives in.
  *
- * One repository for all three: `abakhsh565/Farmer-App`. Every channel is
+ * One repository for all three: `abakhsh56/Farmer-App`. Every channel is
  * published there and every build polls it, so a phone always looks where the
- * workflow writes. The older `abakhsh56/Farmer-App` copy is not a deployment
- * target any more.
+ * workflow writes. `abakhsh565/Farmer-App` receives the same pushes but publishes
+ * nothing, so a build must never point at it.
  *
  * The map stays per flavour because the flavours are separate concerns even when
  * they agree today, and because the build prints the repository it chose.
  * `OTA_RELEASE_REPO=owner/repository` still overrides it for a one-off build.
  */
 const OTA_DEFAULT_REPO = {
-  dev: 'abakhsh565/Farmer-App',
-  staging: 'abakhsh565/Farmer-App',
-  production: 'abakhsh565/Farmer-App',
+  dev: 'abakhsh56/Farmer-App',
+  staging: 'abakhsh56/Farmer-App',
+  production: 'abakhsh56/Farmer-App',
 };
 
 /**
