@@ -66,6 +66,7 @@ import {
   markReauthorize,
   startGate,
 } from './api/registration';
+import { singleFlight } from './api/connectGate';
 import { subscribeShopTopic } from './api/realtime';
 import {
   firstRow,
@@ -745,9 +746,23 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
    * The answer is the same kind of credential, so the thread, the media calls and
    * the realtime topic all follow exactly as they do after a join.
    */
-  const connectToShop = useCallback(
+  const connectOnce = useCallback(
     async (shopId: string): Promise<ShopSendResult> => {
       if (!configured) return { ok: false, message: null };
+      /*
+       * Already introduced on this device: nothing to start.
+       *
+       * `farmer_api_start` retires the live token on every call, so a tap on a
+       * second shop while connected used to sign the farmer out of the conversation
+       * he was in — and the tap that caused it looked like a shop that could not be
+       * reached. The credential belongs to the phone number, not to one shop; the
+       * shop is chosen by `farmer_api_contact_shop` in `openShopConversation`.
+       */
+      if (current.current?.token) {
+        activeShop.current = shopId;
+        setActiveShopId(shopId);
+        return { ok: true, message: null };
+      }
       if (!identity) {
         const message = 'Messaging a shop needs a phone number on this account.';
         setFailure({ kind: 'validation', message });
@@ -821,6 +836,22 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       }
     },
     [adopt, configured, identity, load],
+  );
+
+  /**
+   * The shop network is introduced to this phone once, no matter how many screens
+   * ask.
+   *
+   * One tap reaches this through four doors: the dealer row, the Chat screen's own
+   * open, an order's "message shop", and the composer's `ensureConnected`. Two of
+   * them starting at once is two `farmer_api_start` calls, which is one 500 and one
+   * revoked token — the shop looks unreachable and the thread that opens holds no
+   * credential. `singleFlight` makes the later doors wait on the first answer.
+   */
+  const connectSerial = useMemo(() => singleFlight(connectOnce), [connectOnce]);
+  const connectToShop = useCallback(
+    (shopId: string): Promise<ShopSendResult> => connectSerial(shopId),
+    [connectSerial],
   );
 
   /**
