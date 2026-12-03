@@ -1,7 +1,14 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { callShopRpc, classifyFailure, farmerJoinShop, farmerMe, farmerSendMessage } from './client';
+import {
+  callShopRpc,
+  classifyFailure,
+  farmerJoinShop,
+  farmerMe,
+  farmerSendMessage,
+  isMissingFunction,
+} from './client';
 
 /**
  * The client is tested against a socket, not a mocked `fetch`.
@@ -80,6 +87,19 @@ describe('callShopRpc', () => {
     expect(seen[0]?.body).toEqual({ p_token: 'credential-token', p_body: 'salam', p_shop_id: null });
   });
 
+  it('posts the tap-time key as p_client_id, so a retry is the same message', async () => {
+    const key = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    await farmerSendMessage('credential-token', 'salam', 'shop-1', key, config());
+
+    expect(seen[0]?.path).toBe('/rest/v1/rpc/farmer_api_send_message');
+    expect(seen[0]?.body).toEqual({
+      p_token: 'credential-token',
+      p_body: 'salam',
+      p_shop_id: 'shop-1',
+      p_client_id: key,
+    });
+  });
+
   it('introduces the farmer with the three parameters the shop’s join declares', async () => {
     reply = { status: 200, body: [{ farmer_id: 'f1', token: 't', shop_id: 's1' }] };
     await farmerJoinShop('WNYB2G', { phone: '923001234567', name: 'Bilal' }, config());
@@ -121,6 +141,19 @@ describe('callShopRpc', () => {
 
     const direct = await callShopRpc('farmer_api_me', { p_token: 'gone' }, config());
     expect(direct).toMatchObject({ ok: false, error: 'unauthorized' });
+  });
+});
+
+describe('isMissingFunction', () => {
+  it('recognises a backend that has not published a newer parameter', () => {
+    /* Measured shape of PostgREST's answer when the named signature is unknown. */
+    expect(
+      isMissingFunction(
+        'Could not find the function public.farmer_api_send_message(p_body, p_client_id, p_shop_id, p_token) in the schema cache',
+      ),
+    ).toBe(true);
+    expect(isMissingFunction('NOT_AUTHORIZED: that farmer token is not valid')).toBe(false);
+    expect(isMissingFunction(null)).toBe(false);
   });
 });
 

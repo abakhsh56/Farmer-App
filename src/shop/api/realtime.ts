@@ -60,6 +60,14 @@ function isOwnEcho(payload: unknown): boolean {
  *
  * `topic` is a capability: a wrong or missing one simply subscribes to a channel
  * nothing writes to, which is why a null topic is a no-op rather than an error.
+ *
+ * PUBLIC, and said out loud. The contract calls this a public channel: there is no
+ * Realtime authorization token on this socket (the farmer's credential is not a
+ * JWT), so `private: false` is the only thing that can work. It is written here
+ * rather than left to the default because a future reader could otherwise "fix" a
+ * silent channel by turning on authorization that this app cannot supply.
+ * Secrecy comes from the topic itself, which `farmer_api_me` derives from the
+ * credential's hash and only its holder is given.
  */
 export function subscribeShopTopic(
   config: ShopApiConfig,
@@ -69,7 +77,9 @@ export function subscribeShopTopic(
   const client = shopClient(config);
   if (!client || !topic) return () => {};
 
-  const channel = client.channel(topic, { config: { broadcast: { self: false } } });
+  const channel = client.channel(topic, {
+    config: { broadcast: { self: false }, private: false },
+  });
 
   channel.on('broadcast', { event: 'message' }, (message: unknown) => {
     if (isOwnEcho(message)) return;

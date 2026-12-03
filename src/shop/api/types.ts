@@ -498,6 +498,50 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
   };
 }
 
+/**
+ * A fresh read of a conversation, merged into the copy already on screen.
+ *
+ * WHY MERGE AND NOT REPLACE. A thread is read from several places at once — launch,
+ * every return to the foreground, `online`, every realtime frame and every socket
+ * reconnection — and two of those can be in flight together. Replacing the thread
+ * with whichever answer landed last means an older answer can erase a message a
+ * newer one had already delivered: the reply vanishes from the screen until the next
+ * poll, which is exactly the "message disappeared" the farmer reports.
+ *
+ * Messages are joined by the shop's own id (`serverId`), which is the identity the
+ * contract names. A row the new read carries is the new row; a message the previous
+ * copy had and the new read does not is kept rather than dropped. `id` is the
+ * bubble's position in the merged list, so React keys stay stable and unique.
+ */
+export function mergeThread(
+  previous: ShopThread | undefined,
+  next: ShopThread,
+): ShopThread {
+  if (!previous) return next;
+
+  const known = new Set(
+    next.messages.map((message) => message.serverId).filter((id): id is string => Boolean(id)),
+  );
+  const missing = previous.messages.filter(
+    (message) => message.serverId && !known.has(message.serverId),
+  );
+  if (missing.length === 0) return next;
+
+  /* Ordered by the shop's clock where both sides have one; a message with no time
+     keeps the order it arrived in, which is the best that payload supports. */
+  const merged = [...next.messages, ...missing];
+  merged.sort((a, b) => {
+    const at = a.sentAt ? Date.parse(a.sentAt) : Number.NaN;
+    const bt = b.sentAt ? Date.parse(b.sentAt) : Number.NaN;
+    return Number.isFinite(at) && Number.isFinite(bt) ? at - bt : 0;
+  });
+
+  return {
+    ...next,
+    messages: merged.map((message, index) => ({ ...message, id: index + 1 })),
+  };
+}
+
 /** `farmer_api_notifications` — the shop's outbox, newest first. */
 export function normaliseNotifications(value: unknown): ShopNotification[] {
   const rows = Array.isArray(value) ? value : Array.isArray(firstOf(record(value), ['notifications'])) ? (firstOf(record(value), ['notifications']) as unknown[]) : [];
