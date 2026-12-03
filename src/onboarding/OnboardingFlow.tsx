@@ -5,6 +5,7 @@ import { useLocale } from '@/i18n/LocaleProvider';
 import { useLocation } from '@/location/LocationProvider';
 import { useInsights } from '@/insights/InsightProvider';
 import { LocationSearchScreen } from '@/screens/LocationSearchScreen';
+import { locationStatus } from '@/services/permissions';
 import type { MessageKey } from '@/i18n/catalog';
 
 /**
@@ -208,13 +209,19 @@ export function OnboardingFlow({ onDone }: { onDone: () => void }) {
     onDone();
   }, [onDone]);
 
-  const detect = useCallback(() => {
-    if (!('geolocation' in navigator)) {
+  const detect = useCallback(async () => {
+    setLocating(true);
+    setLocationFailed(false);
+
+    /* Asked on the press. A permission already refused cannot be prompted again,
+       and the farmer's next move is the same either way: type the area instead. */
+    const permission = await locationStatus();
+    if (permission === 'denied' || permission === 'unsupported') {
+      setLocating(false);
       setLocationFailed(true);
       return;
     }
-    setLocating(true);
-    setLocationFailed(false);
+
     navigator.geolocation.getCurrentPosition(
       (position) => {
         /*

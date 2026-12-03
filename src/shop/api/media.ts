@@ -142,7 +142,47 @@ export type ShopMediaRow = {
   durationMs: number | null;
   width: number | null;
   height: number | null;
+  /**
+   * Where the shop stored the bytes.
+   *
+   * Kept because it is the only way to recognise a file that already arrived when
+   * the reply to its send was lost: `farmer_api_send_attachment` has no idempotency
+   * key yet (`0373` is a proposal, not applied), so a blind retry is a second
+   * message with a second copy of the file.
+   *
+   * Optional because a backend that does not publish it is not an error: the retry
+   * guard then has no proof either way, and the app asks the farmer to look rather
+   * than posting the file twice.
+   */
+  storagePath?: string | null;
 };
+
+/**
+ * Does this conversation already hold a message with this stored file?
+ *
+ * THE ONE SAFE RETRY FOR AN ATTACHMENT. Until the shop gives
+ * `farmer_api_send_attachment` a `p_client_id`, the only evidence that a voice note
+ * or a photo arrived is the row the thread/media call returns for its
+ * `storage_path`. The app therefore re-reads before it re-sends, and treats a match
+ * as delivered — no second message, no second copy in the bucket.
+ *
+ * Walks the payload rather than reading one shape: the shop has returned the path on
+ * the message row, inside `attachment`, and on the media row, and the check must not
+ * depend on which of those a given backend version chose.
+ */
+export function threadHasStoragePath(value: unknown, storagePath: string | null | undefined): boolean {
+  if (!storagePath) return false;
+
+  const walk = (node: unknown): boolean => {
+    if (Array.isArray(node)) return node.some(walk);
+    if (!node || typeof node !== 'object') return false;
+    const row = node as Record<string, unknown>;
+    if (row.storage_path === storagePath || row.storagePath === storagePath) return true;
+    return Object.values(row).some(walk);
+  };
+
+  return walk(value);
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
@@ -171,11 +211,19 @@ export function readMediaRows(value: unknown): ShopMediaRow[] {
       : [];
 
   return source
-    .map((entry) => {
+    .map((entry): ShopMediaRow | null => {
       const row = record(entry);
       const messageId = typeof row.message_id === 'string' ? row.message_id : null;
       const kind = (typeof row.kind === 'string' ? row.kind : '').toLowerCase();
       if (!messageId || (kind !== 'voice' && kind !== 'image')) return null;
+      /* Omitted rather than nulled when absent: a backend that does not publish the
+         path keeps the shape this reader has always had. */
+      const storagePath =
+        typeof row.storage_path === 'string'
+          ? row.storage_path
+          : typeof row.storagePath === 'string'
+            ? row.storagePath
+            : null;
       return {
         messageId,
         kind: kind as MediaKind,
@@ -184,7 +232,8 @@ export function readMediaRows(value: unknown): ShopMediaRow[] {
         durationMs: asNumber(row.duration_ms),
         width: asNumber(row.width),
         height: asNumber(row.height),
-      } satisfies ShopMediaRow;
+        ...(storagePath ? { storagePath } : {}),
+      };
     })
     .filter((row): row is ShopMediaRow => row !== null);
 }
@@ -265,6 +314,15 @@ export type UploadMediaInput = {
   kind: MediaKind;
   blob: Blob;
   mimeType: string;
+  /**
+   * The conversation this file belongs to.
+   *
+   * A farmer with more than one dealer has more than one possible folder, and the
+   * shop resolves the folder from the token alone. Naming the shop here is what
+   * lets the shop pick the right one instead of refusing the upload with
+   * `NOT_AUTHORIZED` because the token does not name a single shop.
+   */
+  shopId?: string | null;
   /** Only for a voice note. The shop refuses a note without one. */
   durationMs?: number;
   onProgress?: (fraction: number) => void;
@@ -278,6 +336,7 @@ export async function uploadMedia({
   kind,
   blob,
   mimeType,
+  shopId = null,
   durationMs,
   onProgress,
   transport = xhrUpload,
@@ -290,6 +349,9 @@ export async function uploadMedia({
 
   const query = new URLSearchParams({ kind, mime: mimeType });
   if (kind === 'voice') query.set('duration_ms', String(Math.max(1, Math.round(durationMs ?? 0))));
+  /* Older shop backends ignore an unknown parameter; the current one needs it
+     whenever the farmer deals with more than one shop. */
+  if (shopId) query.set('shop_id', shopId);
 
   const result = await transport(
     `${endpoint}?${query.toString()}`,
@@ -333,6 +395,8 @@ export type SendAttachmentInput = {
   sizeBytes: number;
   durationMs?: number;
   caption?: string | null;
+  /** The shop whose conversation this file belongs to; null means the credential's. */
+  shopId?: string | null;
   config?: ShopApiConfig;
 };
 
@@ -345,6 +409,7 @@ export async function sendAttachment({
   sizeBytes,
   durationMs,
   caption,
+  shopId = null,
   config = serviceConfig.shopApi,
 }: SendAttachmentInput): Promise<ShopApiResult<{ messageId: string | null }>> {
   const result = await callShopRpc<unknown>(
@@ -358,6 +423,10 @@ export async function sendAttachment({
       /* An image carries no duration at all — the shop's own check refuses one. */
       p_duration_ms: kind === 'voice' ? Math.max(1, Math.round(durationMs ?? 0)) : null,
       p_body: caption && caption.trim() ? caption.trim() : null,
+      /* Which counter this file was sent to. The shop checks that the object is in
+         *this* conversation, so a photo taken while reading one shop's thread can
+         never surface in another's. */
+      p_shop_id: shopId,
     },
     config,
   );
@@ -403,8 +472,13 @@ export function validateMedia(
 export async function fetchShopMedia(
   token: string,
   config: ShopApiConfig = serviceConfig.shopApi,
+  shopId: string | null = null,
 ): Promise<ShopApiResult<ShopMediaRow[]>> {
-  const result = await callShopRpc<unknown>('farmer_api_media', { p_token: token, p_shop_id: null }, config);
+  /* The shop id is not optional for a farmer linked to more than one shop: that
+     backend answers "this farmer deals with more than one shop — name the shop",
+     which used to read here as "media is not supported" and hid the microphone and
+     the camera for everyone with two counters. */
+  const result = await callShopRpc<unknown>('farmer_api_media', { p_token: token, p_shop_id: shopId }, config);
   if (!result.ok) return result;
   return { ok: true, data: readMediaRows(result.data) };
 }
@@ -416,6 +490,31 @@ export type MediaLink = {
   mimeType: string | null;
   durationMs: number | null;
 };
+
+/**
+ * A signed link the app can actually load.
+ *
+ * The shop signs against its internal base URL (`http://kong:8000` locally, and on a
+ * hosted project an `http://` origin behind the TLS proxy), so the URL it returns can
+ * name `http` while the app itself is served over `https`. A browser then refuses the
+ * audio as mixed content and the bubble plays nothing. The scheme is corrected to the
+ * shop project's own origin, keeping the signature query untouched.
+ */
+export function playableLink(
+  raw: string,
+  config: ShopApiConfig = serviceConfig.shopApi,
+): string {
+  try {
+    const signed = new URL(raw);
+    if (signed.protocol === 'http:' && config.url?.startsWith('https://')) {
+      const base = new URL(config.url);
+      return `${base.origin}${signed.pathname}${signed.search}`;
+    }
+    return raw;
+  } catch {
+    return raw;
+  }
+}
 
 /**
  * Step 4: a short-lived URL for one message, minted when it is needed.
@@ -469,7 +568,7 @@ export async function mediaLink(
   return {
     ok: true,
     data: {
-      url,
+      url: playableLink(url, config),
       expiresIn: asNumber(row.expires_in) ?? 60,
       mimeType: typeof row.mime_type === 'string' ? row.mime_type : null,
       durationMs: asNumber(row.duration_ms),
@@ -490,9 +589,10 @@ export async function mediaLink(
 export async function mediaCapability(
   token: string,
   config: ShopApiConfig = serviceConfig.shopApi,
+  shopId: string | null = null,
 ): Promise<boolean> {
   const [metadata, door] = await Promise.all([
-    fetchShopMedia(token, config),
+    fetchShopMedia(token, config, shopId),
     (async () => {
       const endpoint = mediaFunctionUrl(config);
       if (!endpoint || !config.key) return false;

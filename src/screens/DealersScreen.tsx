@@ -1,15 +1,14 @@
 import {
   BookmarkPlus,
   Check,
-  Map,
+  Map as MapIcon,
   MessageCircle,
   Search,
   ShieldCheck,
-  TriangleAlert,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { SectionLabel } from '@/components/SectionLabel';
+
 import { EmptyState, ErrorState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
@@ -18,7 +17,6 @@ import {
   PROFILE_AREA,
   RADIUS_OPTIONS,
   areaNameKey,
-  closingHour,
   dealerNameKey,
   tagLabel,
   type DealerTag,
@@ -26,10 +24,11 @@ import {
 import { useLocale } from '@/i18n/LocaleProvider';
 import { useLocation } from '@/location/LocationProvider';
 import type { MessageKey } from '@/i18n/catalog';
-import { formatHour, formatMoney, formatNumber, formatRelativeTime } from '@/i18n/format';
+import { formatMoney } from '@/i18n/format';
 import { initialsOf } from '@/lib/initials';
 import { useDealerSearch, useProductSearch } from '@/services/hooks';
-import type { DealerSummary } from '@/services/types';
+import { useShopApi } from '@/shop/ShopApiProvider';
+import { distanceKmBetween } from '@/shop/geo';
 
 /**
  * Dealer discovery, under the rules the PRD locks: a radius the farmer chooses
@@ -51,6 +50,29 @@ import type { DealerSummary } from '@/services/types';
 
 type FilterId = 'all' | 'open' | DealerTag;
 
+/**
+ * One shop, whichever source described it.
+ *
+ * The screen has two answers about the same shops: the dealer platform's list
+ * (a name, a number, a pin, whether this farmer is linked) and the marketplace's
+ * discovery read (verification, tags, opening hours, distance). Rendering them as
+ * two lists printed the same shop twice with different facts. This is the merge:
+ * one row per shop id, each field taken from whichever source actually has it.
+ */
+type ShopRow = {
+  id: string;
+  name: string;
+  km: number | null;
+  phone: string | null;
+  logoUrl: string | null;
+  isLinked: boolean;
+  verifiedAt: number | null;
+  openNow: boolean | null;
+  place: string | null;
+  tags: string[];
+  acceptsRequests: boolean;
+};
+
 const FILTERS: ReadonlyArray<{ id: FilterId; labelKey: MessageKey }> = [
   { id: 'all', labelKey: 'dealers.filter.all' },
   { id: 'open', labelKey: 'dealers.filter.openNow' },
@@ -62,6 +84,7 @@ const FILTERS: ReadonlyArray<{ id: FilterId; labelKey: MessageKey }> = [
 
 export function DealersScreen({
   onOpenChat,
+  onOpenShopChat,
   onOpenSearch,
   onOpenLocationSearch,
   onOpenDealer,
@@ -70,6 +93,13 @@ export function DealersScreen({
   onSectionChange,
 }: {
   onOpenChat: (dealerKey: string) => void;
+  /**
+   * Opens the conversation with one shop on the dealer's own platform.
+   *
+   * The row's own name travels with the tap: a conversation opened before the shop
+   * network has described it would otherwise be headed "Shop".
+   */
+  onOpenShopChat: (shopId: string, name?: string, phone?: string | null) => void;
   /** Opens the search page — shops and stock, one keyword. */
   onOpenSearch: () => void;
   /** Opens the page where the farmer finds their area by name. */
@@ -104,6 +134,107 @@ export function DealersScreen({
    * local variable that then looks like the farmer's location.
    */
   const location = useLocation();
+  /* The dealer's own platform, which is where a shop actually exists. */
+  const shopApi = useShopApi();
+  /* The shop being opened, so its row can say so while the platform answers. */
+  const [shopBusy, setShopBusy] = useState<string | null>(null);
+
+  const openShop = async (shopId: string, name: string, phone: string | null) => {
+    setShopBusy(shopId);
+    try {
+      await shopApi.openShopConversation(shopId);
+      /* The row's own number travels with the tap, for the same reason its name
+         does: the conversation is headed before the shop network has answered. */
+      onOpenShopChat(shopId, name, phone);
+    } finally {
+      setShopBusy(null);
+    }
+  };
+
+  /**
+   * One shop, once.
+   *
+   * The same row design on both tabs and in both lists: the shop's own mark (or
+   * its initials where it has none), its name, the number the counter is reached
+   * on, how far it is and what it carries. The row opens the shop's page; the round
+   * button beside it opens the conversation. Two separate lists used to print the
+   * same shop twice, each with half of these facts.
+   */
+  const shopRow = (shop: ShopRow) => (
+    <li key={shop.id}>
+      <div className="flex w-full items-center gap-3 rounded-xl border border-border bg-card p-3">
+        {shop.logoUrl ? (
+          <img
+            src={shop.logoUrl}
+            alt=""
+            className="size-12 shrink-0 rounded-xl object-cover"
+          />
+        ) : (
+          <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-brand-soft text-subheading text-brand">
+            {initialsOf(shop.name)}
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={() => onOpenDealer(shop.id)}
+          className="min-w-0 flex-1 text-start"
+        >
+          <span className="flex items-center gap-1.5">
+            <span className="truncate text-body font-medium">{shop.name}</span>
+            {shop.verifiedAt !== null ? (
+              <ShieldCheck className="size-3.5 shrink-0 text-brand" aria-hidden />
+            ) : null}
+          </span>
+
+          {shop.phone ? (
+            <span
+              dir="ltr"
+              className="mt-0.5 block truncate text-caption tabular-nums text-muted-foreground"
+            >
+              {shop.phone}
+            </span>
+          ) : null}
+
+          <span className="mt-0.5 block truncate text-caption text-muted-foreground">
+            {shopBusy === shop.id
+              ? t('chat.loading')
+              : [
+                  shop.km !== null ? t('common.km', { km: shop.km }) : null,
+                  shop.isLinked
+                    ? t('dealers.network.connected')
+                    : (shop.place ?? t('dealers.network.listed')),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+          </span>
+
+          {shop.tags.length > 0 ? (
+            <span className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-amber-50 px-2 py-1 text-caption text-amber-700 dark:bg-amber-500/20 dark:text-amber-100">
+              <Check className="size-3 shrink-0" aria-hidden />
+              {t('dealers.carries', {
+                tag: tagLabel(shop.tags[0] ?? '')
+                  ? t(tagLabel(shop.tags[0] ?? '') as MessageKey)
+                  : (shop.tags[0] ?? ''),
+              })}
+            </span>
+          ) : null}
+        </button>
+
+        {shop.acceptsRequests ? (
+          <button
+            type="button"
+            disabled={shopBusy !== null}
+            onClick={() => void openShop(shop.id, shop.name, shop.phone)}
+            aria-label={t('dealers.chatAria', { name: shop.name })}
+            className="grid size-11 shrink-0 place-items-center rounded-full bg-muted disabled:opacity-60"
+          >
+            <MessageCircle className="size-5" aria-hidden />
+          </button>
+        ) : null}
+      </div>
+    </li>
+  );
 
   const searchedArea = PROFILE_AREA;
   /*
@@ -131,11 +262,86 @@ export function DealersScreen({
   /* No free text here any more: the list is browsed by radius and tag, and any
      word the farmer types goes to the search page, where it can answer about
      stock as well as about shops. */
-  const search = useDealerSearch({
-    radiusKm: location.radiusKm,
-    origin: searchOrigin,
-    tags: filter === 'all' || filter === 'open' ? undefined : [filter],
-  });
+  /* Nothing is asked before the saved location has answered: a request fired at
+     the default point and replaced a moment later is the flicker this whole
+     lifecycle exists to remove. */
+  const locationReady = location.status !== 'restoring';
+
+  const search = useDealerSearch(
+    {
+      /*
+       * One read covers both halves of the screen.
+       *
+       * The list used to ask once for the chosen radius and again for the wider
+       * "nearest outside it" answer, which doubled every poll and could print the
+       * two from different moments. The server already reports each shop's own
+       * distance, so a single read at the maximum reach answers both questions at
+       * once — and the in-radius filter below uses that distance, not a guess.
+       */
+      radiusKm: MAX_RADIUS_KM,
+      origin: searchOrigin,
+      tags: filter === 'all' || filter === 'open' ? undefined : [filter],
+    },
+    locationReady,
+  );
+
+  /**
+   * Every shop the screen can name, merged from both sources by shop id.
+   *
+   * The dealer platform is authoritative for identity and contact details (name,
+   * number, logo, pin, whether this farmer is linked); the marketplace is
+   * authoritative for what the shop published (verification, tags, opening hours,
+   * whether it takes requests). A shop that exists only in one source stays in the
+   * list — that is the difference between "no shop exists" and "no shop has priced
+   * anything yet" — but no shop is ever printed twice.
+   */
+  const shops = useMemo<ShopRow[]>(() => {
+    const origin = location.activePoint;
+    const merged = new Map<string, ShopRow>();
+
+    for (const shop of shopApi.shops) {
+      merged.set(shop.shopId, {
+        id: shop.shopId,
+        name: shop.name,
+        km:
+          shop.latitude !== null && shop.longitude !== null
+            ? Number(
+                distanceKmBetween(origin, { lat: shop.latitude, lon: shop.longitude }).toFixed(1),
+              )
+            : null,
+        phone: shop.phone,
+        logoUrl: shop.logoUrl,
+        isLinked: shop.isLinked,
+        verifiedAt: null,
+        openNow: null,
+        place: shop.locationLabel ?? shop.city,
+        tags: [],
+        acceptsRequests: true,
+      });
+    }
+
+    for (const entry of search.data) {
+      const existing = merged.get(entry.id);
+      const key = dealerNameKey(entry.id);
+      merged.set(entry.id, {
+        id: entry.id,
+        name: existing?.name || (key ? t(key) : entry.name),
+        km: existing?.km ?? entry.distanceKm,
+        phone: existing?.phone ?? entry.phone ?? null,
+        logoUrl: existing?.logoUrl ?? null,
+        isLinked: existing?.isLinked ?? entry.isYourDealer ?? false,
+        verifiedAt: entry.verifiedAt,
+        openNow: entry.openNow ?? null,
+        place: existing?.place ?? entry.address ?? null,
+        tags: [...entry.tags],
+        acceptsRequests: entry.isAcceptingRequests,
+      });
+    }
+
+    return [...merged.values()].sort(
+      (a, b) => (a.km ?? Number.POSITIVE_INFINITY) - (b.km ?? Number.POSITIVE_INFINITY),
+    );
+  }, [shopApi.shops, search.data, location.activePoint, t]);
 
   /*
    * The product half of the shop. No keyword: this tab is the shelf itself —
@@ -143,16 +349,56 @@ export function DealersScreen({
    * shop's own price and stock. A keyword belongs on the search page, one tap
    * away, which answers about shops and stock together.
    */
-  const products = useProductSearch({
-    radiusKm: location.radiusKm,
-    origin: searchOrigin,
-    query: '',
+  const productsNear = useProductSearch(
+    {
+      radiusKm: location.radiusKm,
+      origin: searchOrigin,
+      query: '',
+    },
+    /* Only the visible half of the screen spends a request per second. */
+    locationReady && shopSection === 'products',
+  );
+
+  /*
+   * The shelf covers the same circle as the list beside it.
+   *
+   * It used to widen itself to 150 km whenever the chosen radius had no stock,
+   * which meant a farmer who asked for 5 km was shown a listing 82 km away with
+   * only a small note saying so. The radius is the farmer's instruction, not a
+   * starting point: a listing is shown here only when the branch that published
+   * it is inside the circle, measured from the pin the dealer app recorded for
+   * that branch. The empty state offers the larger radius as a button, so
+   * widening is always the farmer's own choice.
+   */
+  const products = productsNear;
+
+  /*
+   * The chosen filter, applied once to the merged list. A shop known only to the
+   * platform has published no tags, so it cannot claim to stock a category; it is
+   * left out of a category filter rather than shown without evidence.
+   */
+  const filteredShops = shops.filter((shop) => {
+    if (filter === 'open') return shop.openNow === true;
+    if (filter === 'all') return true;
+    return shop.tags.includes(filter);
   });
 
-  const rows =
-    filter === 'open'
-      ? search.data.filter((dealer) => dealer.openNow === true)
-      : search.data;
+  /* Inside the radius the farmer chose — the only rows that may be called results. */
+  const rows = filteredShops.filter(
+    (shop) => shop.km !== null && shop.km <= location.radiusKm,
+  );
+
+  /*
+   * The radius is a promise, not a suggestion.
+   *
+   * A shop is a result only when the pin the dealer app recorded for it — the
+   * exact coordinates the shop itself entered — falls inside the circle the
+   * farmer chose. A shop beyond the circle is not listed here, however near it
+   * is: silently widening to 150 km showed a farmer who asked for 5 km a counter
+   * 82 km away. The empty state offers the larger radius as a button instead, so
+   * the reach shown is always the reach the farmer asked for.
+   */
+  const listRows = rows;
 
   /*
    * A provider that reported its own failure is not an empty area. The list says
@@ -161,11 +407,6 @@ export function DealersScreen({
    */
   const searchFailed = search.status === 'ready' && search.sourced?.status === 'failing';
   const productsFailed = products.status === 'ready' && products.sourced?.status === 'failing';
-
-  const dealerName = (entry: DealerSummary) => {
-    const key = dealerNameKey(entry.id);
-    return key ? t(key) : entry.name;
-  };
 
   /** The same naming rule for a row that only carries a dealer id. */
   const dealerLabel = (id: string, fallback: string) => {
@@ -176,16 +417,10 @@ export function DealersScreen({
   return (
     <div className="flex flex-col px-4 pt-4 pb-4">
       <header className="flex items-center justify-between gap-3">
-        <h1 className="text-title">{t('dealers.title')}</h1>
+        <div className="flex min-w-0 items-center gap-2">
+          <h1 className="text-title">{t('dealers.title')}</h1>
+        </div>
         <div className="flex shrink-0 items-center gap-2">
-          {/*
-            One control, not two. A farmer who can name their area needs a field
-            to type it in, not a basemap to pan — and where they are is a filter
-            on this list, so it is reached from this control rather than from a
-            second button beside it. The glyph is the map with a verified badge
-            because the sheet answers exactly two questions: which area, and how
-            far around it.
-          */}
           <SearchSettingsSheet
             radius={location.radiusKm}
             onChangeRadius={location.setRadiusKm}
@@ -231,13 +466,14 @@ export function DealersScreen({
         })}
       </div>
 
-      {shopSection === 'dealers' ? (
-        <>
       {/*
-        Opens the search page rather than filtering this list in place. Filtering
-        here could only ever match a shop's *name*, so a farmer who searched
-        "urea" got an empty list and reasonably concluded that nobody stocked it —
-        the product half of the question had nowhere to be answered.
+        One search box, above both halves.
+
+        It opens the search page rather than filtering in place: filtering here
+        could only ever match a shop's *name*, so a farmer who searched "urea"
+        got an empty list and reasonably concluded that nobody stocked it. The
+        same box sits over the shelf, where a farmer looking for one bag needs it
+        just as much.
       */}
       <button
         type="button"
@@ -248,6 +484,8 @@ export function DealersScreen({
         {t('dealers.search')}
       </button>
 
+      {shopSection === 'dealers' ? (
+        <>
       <ul className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {FILTERS.map(({ id, labelKey }) => {
           const active = id === filter;
@@ -291,13 +529,9 @@ export function DealersScreen({
         />
       ) : null}
 
-      {search.status === 'ready' && !searchFailed ? (
+      {!searchFailed ? (
         <>
-          <SectionLabel className="mt-3.5">
-            {t('dealer.search.count', { count: rows.length, km: location.radiusKm })}
-          </SectionLabel>
-
-          {rows.length === 0 ? (
+          {listRows.length === 0 ? (
             <EmptyState
               title={t('dealers.empty.title')}
               body={t('dealers.empty.body', {
@@ -318,99 +552,7 @@ export function DealersScreen({
             />
           ) : null}
 
-          <ul className="mt-2 space-y-2.5">
-            {rows.map((entry) => {
-              const name = dealerName(entry);
-              const verified = entry.verifiedAt !== null;
-              const hour = closingHour(entry.id);
-              return (
-                <li
-                  key={entry.id}
-                  className={`flex items-center gap-3 rounded-lg border border-border bg-card p-3 ${
-                    entry.isAcceptingRequests ? '' : 'opacity-60'
-                  }`}
-                >
-                  <span
-                    className={`grid size-12 shrink-0 place-items-center rounded-md text-subheading ${
-                      verified ? 'bg-brand-soft text-brand' : 'bg-muted text-muted-foreground'
-                    }`}
-                  >
-                    {initialsOf(name)}
-                  </span>
-
-                  {/* The row body opens the profile; the chat button stays its own
-                      control, so a tap on either does exactly one thing. */}
-                  <button
-                    type="button"
-                    onClick={() => onOpenDealer(entry.id)}
-                    className="min-w-0 flex-1 text-start"
-                  >
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-body font-medium">{name}</span>
-                      {verified ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 text-caption font-medium text-brand">
-                          <ShieldCheck className="size-3" aria-hidden />
-                          {t('dealers.verified')}
-                        </span>
-                      ) : null}
-                    </span>
-
-                    <span className="mt-1 block truncate text-label text-muted-foreground">
-                      {[
-                        entry.isYourDealer ? t('dealers.yourDealer') : null,
-                        t('common.km', { km: formatNumber(entry.distanceKm, locale) }),
-                        entry.openNow === true && hour !== null
-                          ? t('dealers.openTill', { time: formatHour(hour, t) })
-                          : entry.openNow === false && hour !== null
-                            ? t('dealers.closedOpens', { time: formatHour(hour, t) })
-                            : (entry.openingHours ?? null),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-
-                    {entry.tags.length > 0 ? (
-                      <span className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-amber-50 px-2 py-1 text-caption text-amber-700 dark:bg-amber-500/20 dark:text-amber-100">
-                        <Check className="size-3 shrink-0" aria-hidden />
-                        {t('dealers.carries', {
-                          tag: tagLabel(entry.tags[0] ?? '')
-                            ? t(tagLabel(entry.tags[0] ?? '') as MessageKey)
-                            : (entry.tags[0] ?? ''),
-                        })}
-                      </span>
-                    ) : null}
-
-                    {entry.syncState !== 'fresh' ? (
-                      <span className="mt-1.5 flex items-center gap-1 text-caption text-amber-700 dark:text-amber-100">
-                        <TriangleAlert className="size-3 shrink-0" aria-hidden />
-                        {entry.syncedAt !== null
-                          ? t(
-                              entry.syncState === 'unreachable'
-                                ? 'dealer.sync.unreachable'
-                                : 'dealer.sync.stale',
-                              { age: formatRelativeTime(entry.syncedAt, Date.now(), t) },
-                            )
-                          : t('dealer.sync.stale', { age: '—' })}
-                      </span>
-                    ) : null}
-                  </button>
-
-                  {entry.isAcceptingRequests ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenChat(entry.id)}
-                      aria-label={t('dealers.chatAria', { name })}
-                      className={`grid size-11 shrink-0 place-items-center rounded-full ${
-                        entry.isYourDealer ? 'bg-brand text-brand-foreground' : 'bg-muted'
-                      }`}
-                    >
-                      <MessageCircle className="size-5" aria-hidden />
-                    </button>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
+          <ul className="mt-2 space-y-2.5">{listRows.map(shopRow)}</ul>
         </>
       ) : null}
         </>
@@ -440,94 +582,100 @@ export function DealersScreen({
 
           {products.status === 'ready' && !productsFailed ? (
             <>
-              <SectionLabel className="mt-3.5">
-                {t('shop.products.count', {
-                  count: products.data.length,
-                  km: location.radiusKm,
-                })}
-              </SectionLabel>
-
               {products.data.length === 0 ? (
                 <EmptyState
                   title={t('shop.products.emptyTitle')}
                   body={t('shop.products.emptyBody', { km: location.radiusKm })}
+                  action={
+                    location.radiusKm < MAX_RADIUS_KM ? (
+                      <Button
+                        variant="outline"
+                        className="h-11 rounded-full"
+                        onClick={() => location.setRadiusKm(MAX_RADIUS_KM)}
+                      >
+                        {t('dealer.search.max', { km: MAX_RADIUS_KM })}
+                      </Button>
+                    ) : undefined
+                  }
                 />
               ) : null}
 
               <ul className="mt-2 space-y-2.5">
                 {products.data.map((hit) => {
                   const name = dealerLabel(hit.dealerId, hit.dealerName);
+                  const openable = hit.product.canonicalProductId !== null;
+                  const subtitle = [hit.product.brand, hit.product.packSize]
+                    .filter(Boolean)
+                    .join(' · ');
                   return (
                     <li
                       key={`${hit.dealerId}-${hit.product.id}`}
-                      className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card p-3"
+                      className="flex items-center gap-3 rounded-lg border border-border bg-card p-3"
                     >
-                      <span className="min-w-0">
-                        <span className="block truncate text-body font-medium">
-                          <button type="button" disabled={hit.product.canonicalProductId === null} onClick={() => onOpenProduct({ canonicalProductId: hit.product.canonicalProductId as string, dealerId: hit.dealerId })} className="block max-w-full truncate text-start">{hit.product.name}</button>
+                      {/* The picture is the point of a shelf: a farmer recognises
+                          the bag before reading its name. Only the name, the pack
+                          and the price stay beside it. */}
+                      <button
+                        type="button"
+                        disabled={!openable}
+                        onClick={() =>
+                          openable
+                            ? onOpenProduct({
+                                canonicalProductId: hit.product.canonicalProductId as string,
+                                dealerId: hit.dealerId,
+                              })
+                            : undefined
+                        }
+                        className={`flex min-w-0 flex-1 items-center gap-3 text-start ${
+                          openable ? '' : 'opacity-70'
+                        }`}
+                      >
+                        <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-md bg-brand-soft text-subheading text-brand">
+                          {hit.product.imageUrl ? (
+                            <img
+                              src={hit.product.imageUrl}
+                              alt=""
+                              loading="lazy"
+                              className="size-full object-cover"
+                            />
+                          ) : (
+                            initialsOf(hit.product.name)
+                          )}
                         </span>
-                        <span className="mt-0.5 block truncate text-caption text-muted-foreground">
-                          {hit.product.brand ? `${hit.product.brand} · ` : ''}
-                          {hit.product.packSize ?? ''}
-                        </span>
-                        <span
-                          className={`mt-1 block text-caption ${
-                            hit.product.inStock === false
-                              ? 'text-amber-700 dark:text-amber-100'
-                              : 'text-muted-foreground'
-                          }`}
-                        >
-                          {hit.product.inStock === true && hit.product.availableQty !== null
-                            ? t('dealer.products.inStock', { qty: hit.product.availableQty })
-                            : hit.product.inStock === false
-                              ? t('dealer.products.outOfStock')
-                              : t('dealer.products.unknownQty')}
-                        </span>
-                        <span className="mt-0.5 block truncate text-caption text-muted-foreground">
-                          {t('search.product.shop', {
-                            shop: name,
-                            km: t('common.km', {
-                              km: formatNumber(hit.distanceKm, locale),
-                            }),
-                          })}
-                        </span>
-                      </span>
 
-                      <span className="flex shrink-0 flex-col items-end gap-1.5">
-                        {hit.product.unitPrice !== null ? (
-                          <span className="text-label tabular-nums">
-                            {formatMoney(hit.product.unitPrice, locale, t)}
+                        <span className="min-w-0 flex-1">
+                          <span className="line-clamp-2 block text-body font-medium leading-snug">
+                            {hit.product.name}
                           </span>
-                        ) : (
-                          <span className="text-caption text-muted-foreground">
-                            {t('scan.product.askPrice')}
+                          {subtitle ? (
+                            <span className="mt-0.5 block truncate text-caption text-muted-foreground">
+                              {subtitle}
+                            </span>
+                          ) : null}
+                          <span className="mt-1 block text-label font-medium tabular-nums">
+                            {hit.product.unitPrice !== null
+                              ? formatMoney(hit.product.unitPrice, locale, t)
+                              : t('scan.product.askPrice')}
                           </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenChat(hit.dealerId)}
-                          aria-label={t('dealers.chatAria', { name })}
-                          className="grid size-9 shrink-0 place-items-center rounded-full bg-muted"
-                        >
-                          <MessageCircle className="size-4" aria-hidden />
-                        </button>
-                      </span>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenChat(hit.dealerId)}
+                        aria-label={t('dealers.chatAria', { name })}
+                        className="grid size-9 shrink-0 place-items-center rounded-full bg-muted"
+                      >
+                        <MessageCircle className="size-4" aria-hidden />
+                      </button>
                     </li>
                   );
                 })}
               </ul>
-
-              {products.sourced?.sourceLabel ? (
-                <p className="mt-2 text-caption text-muted-foreground">
-                  {products.sourced.sourceLabel}
-                </p>
-              ) : null}
             </>
           ) : null}
         </>
       ) : null}
-
-      
     </div>
   );
 }
@@ -604,7 +752,7 @@ function SearchSettingsSheet({
               it. Composed from two icons rather than shipped as an image, so it
               inherits the theme's colour in both themes. */}
           <span className="relative grid size-5 place-items-center">
-            <Map className="size-5" aria-hidden />
+            <MapIcon className="size-5" aria-hidden />
             <ShieldCheck
               className="absolute -bottom-1 -end-1 size-3.5 rounded-full bg-muted"
               aria-hidden

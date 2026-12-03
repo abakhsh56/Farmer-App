@@ -23,6 +23,13 @@ export type ShopMe = {
   shopId: string;
   shopName: string;
   shopPhone: string | null;
+  /**
+   * The shop's live channel for this credential (`farmer_api_me` → `realtime_topic`).
+   * Derived by the shop from the credential's own hash, so only its holder is given
+   * it. Optional because an older shop backend does not answer it — a missing topic
+   * means "poll", never an error.
+   */
+  realtimeTopic?: string | null;
 };
 
 export type ShopOffer = {
@@ -37,15 +44,94 @@ export type ShopVisit = {
   purpose: string | null;
   window: string | null;
   status: string;
+  createdAt: string | null;
+};
+
+/**
+ * One credit request as the shop records it, state and amounts included.
+ *
+ * This is the whole history, not only what is waiting: the chat shows a request as
+ * a running thing — asked for, offer sent, agreed, declined — and a list filtered
+ * to the actionable rows could only ever show the last state it was in when the
+ * farmer happened to look.
+ */
+export type ShopCreditRequest = {
+  id: string;
+  /** What the farmer asked for, when the shop recorded it. */
+  requestedAmount: number | null;
+  /** What the shop offered, when it has made an offer. */
+  offerAmount: number | null;
+  note: string | null;
+  /** The shop's own word for the state, lower-cased. */
+  status: string;
+  createdAt: string | null;
 };
 
 export type ShopThread = {
   shopName: string | null;
   shopPhone: string | null;
   messages: ChatMessage[];
+  /** Every credit request on this thread, in the shop's order. */
+  creditRequests: ShopCreditRequest[];
+  /** The credit requests waiting on the farmer — the accept/decline rows. */
   offers: ShopOffer[];
   visits: ShopVisit[];
 };
+
+/** One shop as the dealer platform lists it to a connected farmer. */
+export type ShopSummary = {
+  shopId: string;
+  name: string;
+  city: string | null;
+  locationLabel: string | null;
+  phone: string | null;
+  logoUrl: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  /** True when this farmer already has a credential for it. */
+  isLinked: boolean;
+};
+
+/** `farmer_api_shops` — `{ shops: [...] }`, tolerant of a bare array. */
+export function normaliseShops(value: unknown): ShopSummary[] {
+  const row = record(value);
+  const list = Array.isArray(row.shops) ? row.shops : Array.isArray(value) ? value : [];
+  const shops: ShopSummary[] = [];
+
+  for (const entry of list) {
+    const item = record(entry);
+    const shopId = text(firstOf(item, ['shop_id', 'shopId', 'id']));
+    const name = text(firstOf(item, ['name', 'shop_name', 'shopName']));
+    /* A shop with no id cannot be opened or messaged, so it is not listed. */
+    if (!shopId || !name) continue;
+
+    shops.push({
+      shopId,
+      name,
+      city: text(item.city),
+      locationLabel: text(firstOf(item, ['location_label', 'locationLabel', 'address'])),
+      /* A branch that publishes a WhatsApp line but no landline is still reachable,
+         and a "contact the shop" row with no number is the one thing this card
+         cannot leave out. The shop's own profile supplies both fields. */
+      phone: text(
+        firstOf(item, [
+          'phone',
+          'contact_phone',
+          'shop_phone',
+          'shopPhone',
+          'whatsapp_phone',
+          'whatsappPhone',
+        ]),
+      ),
+      logoUrl: text(firstOf(item, ['logo_url', 'logoUrl'])),
+      latitude: numberOrNull(item.latitude),
+      longitude: numberOrNull(item.longitude),
+      isLinked: item.is_linked === true,
+    });
+  }
+
+  return shops;
+}
 
 export type ShopNotification = {
   id: string;
@@ -53,6 +139,15 @@ export type ShopNotification = {
   title: string;
   body: string;
   createdAt: string | null;
+  /**
+   * The message this notice is about.
+   *
+   * The shop's outbox names a message id in `payload`, not a shop id. That is what
+   * lets the app count unread messages *per conversation*: the id is looked up in
+   * the threads already read, and the notice is credited to the shop that holds
+   * that message. No shop is invented when the id matches nothing.
+   */
+  messageId: string | null;
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -63,6 +158,11 @@ function text(value: unknown): string | null {
   if (typeof value === 'string' && value.trim()) return value;
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return null;
+}
+
+function numberOrNull(value: unknown): number | null {
+  const n = typeof value === 'string' ? Number(value) : value;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
 }
 
 function firstOf(source: Record<string, unknown>, keys: string[]): unknown {
@@ -114,6 +214,13 @@ export function normaliseMe(value: unknown): ShopMe | null {
   /* Without these two the credential points at nothing this app can show. */
   if (!farmerId || !shopId) return null;
 
+  /*
+   * The live channel, when the shop answers one. It is omitted rather than set to
+   * `null` when absent, so "this backend does not publish a channel" is a missing
+   * field and not a second kind of absent — and an older payload keeps its shape.
+   */
+  const realtimeTopic = text(firstOf(row, ['realtime_topic', 'realtimeTopic']));
+
   return {
     farmerId,
     farmerName: text(firstOf(row, ['farmer_name', 'farmerName', 'name'])),
@@ -124,6 +231,7 @@ export function normaliseMe(value: unknown): ShopMe | null {
       text(firstOf(joined, ['shop_name', 'shopName', 'name'])) ??
       '',
     shopPhone: text(firstOf(row, ['shop_phone', 'phone'])) ?? text(shop.phone),
+    ...(realtimeTopic ? { realtimeTopic } : {}),
   };
 }
 
@@ -226,6 +334,37 @@ function normaliseMessage(
   const mine =
     role === 'farmer' || direction === 'farmer' || direction === 'outbound' || direction === 'out';
 
+  /*
+   * The shop's own clock, read from whichever name it uses. Nothing here is
+   * guessed: a time it does not send stays absent, and the screen then shows the
+   * message without a timestamp rather than one this app invented.
+   *
+   * `delivered_to_app_at` is the shop's delivery record for a message it pushed to
+   * the farmer's app; `read_at` is a receipt the shop may publish. Both are rare on
+   * the farmer side — the bubble draws only what is present.
+   */
+  const sentAt = text(firstOf(row, ['created_at', 'sent_at', 'sentAt']));
+  const deliveredAt = text(
+    firstOf(row, ['delivered_to_app_at', 'delivered_at', 'deliveredAt']),
+  );
+  /*
+   * The shop's read receipt, under whichever name its backend uses. A shop that
+   * publishes only one of these — `owner_seen_at`, or the read time on the thread
+   * rather than on each row — was still a shop that had read the message, so every
+   * spelling it might use is read here. Blue double ticks are earned, never faked.
+   */
+  const readAt = text(
+    firstOf(row, [
+      'read_at',
+      'owner_read_at',
+      'owner_seen_at',
+      'read_by_owner_at',
+      'shop_read_at',
+      'seen_at',
+      'readAt',
+    ]),
+  );
+
   return {
     /* The thread's own order is the identity React needs: ids from two servers
        (a uuid here, an integer in the local store) must not be mixed. */
@@ -237,6 +376,9 @@ function normaliseMessage(
     text: body ?? undefined,
     ...(voice ? { audio: voice } : {}),
     ...(image ? { image } : {}),
+    ...(sentAt ? { sentAt } : {}),
+    ...(deliveredAt ? { deliveredAt } : {}),
+    ...(readAt ? { readAt } : {}),
   };
 }
 
@@ -246,41 +388,92 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
   const rawMessages = firstOf(row, ['messages', 'thread', 'chat']) ?? [];
   const mediaByMessage = new Map(media.map((entry) => [entry.messageId, entry]));
 
-  const messages = (Array.isArray(rawMessages) ? rawMessages : [])
+  let messages = (Array.isArray(rawMessages) ? rawMessages : [])
     .map((message, index) => {
       const serverId = text(record(message).id);
       return normaliseMessage(message, index, serverId ? mediaByMessage.get(serverId) : undefined);
     })
     .filter((message): message is ChatMessage => message !== null);
 
-  const offers = (Array.isArray(firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']))
+  /*
+   * A read watermark for the whole thread.
+   *
+   * Some shop backends record "the owner last read up to this moment" on the thread
+   * and nothing on the individual rows. That is a read receipt just as much as a
+   * per-message one, so every message this farmer sent before it is marked read —
+   * which is what draws the second, blue tick.
+   */
+  const watermark = text(
+    firstOf(row, ['owner_last_read_at', 'last_read_at', 'shop_last_read_at', 'lastReadAt']),
+  );
+  const watermarkMs = watermark ? new Date(watermark).getTime() : Number.NaN;
+  if (Number.isFinite(watermarkMs)) {
+    messages = messages.map((message) => {
+      if (message.from !== 'me' || message.readAt) return message;
+      const sent = message.sentAt ? new Date(message.sentAt).getTime() : Number.NaN;
+      return Number.isFinite(sent) && sent <= watermarkMs
+        ? { ...message, readAt: watermark as string }
+        : message;
+    });
+  }
+
+    /*
+   * No reply-implies-read pass here.
+   *
+   * It used to mark every message the farmer sent before a later shop reply as
+   * read, and a reply was treated as proof the shop had opened the line. It is not
+   * proof: a shop can answer the newest message without reading the ones above it.
+   * The blue tick means "the shop read this", and the only things that can say so
+   * are the shop's own receipts — a read time on the row, or the thread's read
+   * watermark handled above. A shop that publishes neither gets grey ticks, which
+   * is the truth rather than a guess dressed as one.
+   */
+
+  const creditRequests = (Array.isArray(firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']))
     ? (firstOf(row, ['credit_requests', 'creditRequests', 'requests', 'offers']) as unknown[])
-    : []
-  )
+    : [])
     .map((entry) => {
-      const offer = record(entry);
-      const id = text(offer.id);
+      const request = record(entry);
+      const id = text(request.id);
       if (!id) return null;
-      /* The shop names these by what was asked for (`requested_amount`) and what it
-         offered (`offer_total`); the older flat names are still read beside them. */
-      const raw = firstOf(offer, ['amount', 'requested_amount', 'offer_total']);
-      const amount = typeof raw === 'number' ? raw : Number(text(raw));
+      /*
+       * The shop names these by what was asked for (`requested_amount`) and what it
+       * offered (`offer_total`); the older flat names are still read beside them.
+       * Both are kept, because the two questions a farmer has are "what did I ask
+       * for" and "what did they agree to", and one number cannot answer either.
+       */
+      const amountOf = (...keys: string[]): number | null => {
+        const raw = firstOf(request, keys);
+        const value = typeof raw === 'number' ? raw : Number(text(raw));
+        return Number.isFinite(value) && value > 0 ? value : null;
+      };
       return {
         id,
-        amount: Number.isFinite(amount) ? amount : null,
-        note: text(firstOf(offer, ['note', 'requested_note', 'offer_note'])),
-        status: (text(offer.status) ?? 'unknown').toLowerCase(),
-      } satisfies ShopOffer;
+        requestedAmount: amountOf('requested_amount', 'requestedAmount', 'amount'),
+        offerAmount: amountOf('offer_total', 'offer_amount', 'offerAmount', 'approved_amount'),
+        note: text(firstOf(request, ['note', 'requested_note', 'offer_note'])),
+        status: (text(request.status) ?? 'unknown').toLowerCase(),
+        createdAt: text(firstOf(request, ['created_at', 'createdAt', 'requested_at'])),
+      } satisfies ShopCreditRequest;
     })
-    .filter((offer): offer is ShopOffer => offer !== null)
-    /* Only an offer the shop has made and the farmer has not answered is
-       actionable; the rest are history the thread's messages already tell. */
-    .filter((offer) => offer.status === 'offered' || offer.status === 'pending');
+    .filter((request): request is ShopCreditRequest => request !== null);
+
+  /*
+   * Only an offer the shop has made and the farmer has not answered is
+   * actionable; the rest are shown by the request cards in their own states.
+   */
+  const offers: ShopOffer[] = creditRequests
+    .filter((request) => request.status === 'offered' || request.status === 'pending')
+    .map((request) => ({
+      id: request.id,
+      amount: request.offerAmount ?? request.requestedAmount,
+      note: request.note,
+      status: request.status,
+    }));
 
   const visits = (Array.isArray(firstOf(row, ['visits', 'visit_requests']))
     ? (firstOf(row, ['visits', 'visit_requests']) as unknown[])
-    : []
-  )
+    : [])
     .map((entry) => {
       const visit = record(entry);
       const id = text(visit.id);
@@ -290,6 +483,7 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
         purpose: text(visit.purpose),
         window: text(firstOf(visit, ['window', 'preferred_window', 'scheduled_for', 'day'])),
         status: (text(visit.status) ?? 'unknown').toLowerCase(),
+        createdAt: text(firstOf(visit, ['created_at', 'createdAt', 'requested_at'])),
       } satisfies ShopVisit;
     })
     .filter((visit): visit is ShopVisit => visit !== null);
@@ -298,8 +492,53 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
     shopName: text(firstOf(row, ['shop_name', 'shopName'])) ?? text(shop.name),
     shopPhone: text(firstOf(row, ['shop_phone', 'phone'])) ?? text(shop.phone),
     messages,
+    creditRequests,
     offers,
     visits,
+  };
+}
+
+/**
+ * A fresh read of a conversation, merged into the copy already on screen.
+ *
+ * WHY MERGE AND NOT REPLACE. A thread is read from several places at once — launch,
+ * every return to the foreground, `online`, every realtime frame and every socket
+ * reconnection — and two of those can be in flight together. Replacing the thread
+ * with whichever answer landed last means an older answer can erase a message a
+ * newer one had already delivered: the reply vanishes from the screen until the next
+ * poll, which is exactly the "message disappeared" the farmer reports.
+ *
+ * Messages are joined by the shop's own id (`serverId`), which is the identity the
+ * contract names. A row the new read carries is the new row; a message the previous
+ * copy had and the new read does not is kept rather than dropped. `id` is the
+ * bubble's position in the merged list, so React keys stay stable and unique.
+ */
+export function mergeThread(
+  previous: ShopThread | undefined,
+  next: ShopThread,
+): ShopThread {
+  if (!previous) return next;
+
+  const known = new Set(
+    next.messages.map((message) => message.serverId).filter((id): id is string => Boolean(id)),
+  );
+  const missing = previous.messages.filter(
+    (message) => message.serverId && !known.has(message.serverId),
+  );
+  if (missing.length === 0) return next;
+
+  /* Ordered by the shop's clock where both sides have one; a message with no time
+     keeps the order it arrived in, which is the best that payload supports. */
+  const merged = [...next.messages, ...missing];
+  merged.sort((a, b) => {
+    const at = a.sentAt ? Date.parse(a.sentAt) : Number.NaN;
+    const bt = b.sentAt ? Date.parse(b.sentAt) : Number.NaN;
+    return Number.isFinite(at) && Number.isFinite(bt) ? at - bt : 0;
+  });
+
+  return {
+    ...next,
+    messages: merged.map((message, index) => ({ ...message, id: index + 1 })),
   };
 }
 
@@ -311,12 +550,14 @@ export function normaliseNotifications(value: unknown): ShopNotification[] {
       const row = record(entry);
       const id = text(row.id);
       if (!id) return null;
+      const payload = record(firstOf(row, ['payload', 'data']));
       return {
         id,
         kind: (text(row.kind) ?? 'message').toLowerCase(),
         title: text(row.title) ?? '',
         body: text(row.body) ?? '',
         createdAt: text(firstOf(row, ['created_at', 'createdAt'])),
+        messageId: text(firstOf(payload, ['message_id', 'messageId'])),
       } satisfies ShopNotification;
     })
     .filter((entry): entry is ShopNotification => entry !== null);

@@ -10,6 +10,7 @@ import { useLocale } from '@/i18n/LocaleProvider';
 import { ownerFor, useOnline, usePersistentDocument } from '@/services/persistence';
 import { useSession } from '@/session/SessionProvider';
 import { InsightSheets } from '@/components/insights/Insights';
+import { notifyNewAlerts } from '@/services/localAlerts';
 import { track } from '@/intelligence/track';
 import { getIntelligenceGateway } from '@/intelligence/client';
 import { serviceConfig } from '@/services/config';
@@ -142,6 +143,13 @@ export function InsightProvider({ children }: { children: ReactNode }) {
     const id = window.setInterval(() => setNow(Date.now()), TICK_MS);
     return () => window.clearInterval(id);
   }, []);
+
+  /* Every update that arrives is also a notification, once. The list itself never
+     loses a row; this only puts the new one on the phone's shade. */
+  useEffect(() => {
+    if (!account) return;
+    void notifyNewAlerts(alertsState.alerts);
+  }, [account, alertsState.alerts]);
 
   const value = useMemo<InsightValue>(
     () => ({

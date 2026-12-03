@@ -117,6 +117,65 @@ const BITS = 16;
 /** Longest text one request accepts. The app splits well before this. */
 const MAX_CHARS = 900;
 
+/**
+ * The keyless Urdu voice — the one that speaks when the quota is spent.
+ *
+ * Every model above is metered, and on 2026-11-29 all of them answered `429` on
+ * the same key, so the endpoint returned `voice-busy` and every speaker in the
+ * app was silent. A press that cannot be answered would have been reported as an
+ * error for a billing reason the farmer can do nothing about, which is the worst
+ * kind of failure: the feature looks broken.
+ *
+ * So there is a last voice that needs no key and no quota. The request is made
+ * here, server-side, and the app only ever receives `audio/mpeg` from its own
+ * endpoint — the earlier attempt to reach a keyless host *from the page* was
+ * blocked by the browser, and proxying it is what removes that problem.
+ *
+ * It is used strictly after the app's own voice, never mixed with it, and its
+ * parts are short because that reader takes a phrase at a time. MP3 frames
+ * concatenate cleanly, so a passage is one buffer of parts played back to back.
+ */
+const KEYLESS_VOICE = 'https://translate.google.com/translate_tts';
+const KEYLESS_LIMIT = 170;
+const KEYLESS_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36';
+
+/** The text in parts that reader will take, split on spaces and never mid-word. */
+function keylessPieces(text: string): string[] {
+  const pieces: string[] = [];
+  let current = '';
+
+  for (const word of text.replace(/\s+/g, ' ').trim().split(' ')) {
+    if (word.length === 0) continue;
+    if (current.length + word.length + 1 > KEYLESS_LIMIT) {
+      if (current.length > 0) pieces.push(current);
+      current = word;
+    } else {
+      current = current.length > 0 ? `${current} ${word}` : word;
+    }
+  }
+
+  if (current.length > 0) pieces.push(current);
+  return pieces;
+}
+
+/** Urdu audio for the whole passage, or null when the keyless voice fails too. */
+async function keylessAudio(text: string): Promise<Buffer | null> {
+  const parts: Buffer[] = [];
+
+  for (const piece of keylessPieces(text)) {
+    const upstream = await fetch(
+      `${KEYLESS_VOICE}?ie=UTF-8&client=tw-ob&tl=ur&q=${encodeURIComponent(piece)}`,
+      { headers: { 'User-Agent': KEYLESS_AGENT, Accept: 'audio/mpeg' } },
+    ).catch(() => null);
+
+    if (!upstream?.ok) return null;
+    parts.push(Buffer.from(await upstream.arrayBuffer()));
+  }
+
+  return parts.length > 0 ? Buffer.concat(parts) : null;
+}
+
 function wav(pcm: Buffer): Buffer {
   const header = Buffer.alloc(44);
   const byteRate = (SAMPLE_RATE * CHANNELS * BITS) / 8;
@@ -174,15 +233,6 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   const key = process.env.GEMINI_API_KEY;
-  if (!key) {
-    /*
-     * Deliberately 503 and not an empty 200: an app that cannot speak must be
-     * able to tell the difference between "no key configured" and "the model has
-     * nothing to say", and the farmer is never shown a broken player.
-     */
-    res.status(503).json({ error: 'voice-not-configured' });
-    return;
-  }
 
   const { text, language } = readBody(req.body);
   const spoken = typeof text === 'string' ? text.trim() : '';
@@ -200,7 +250,24 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return;
   }
 
-  const spokenInUrdu = await toUrdu(key, spoken);
+  const spokenInUrdu = key ? await toUrdu(key, spoken) : spoken;
+
+  /*
+   * No key configured is no longer the end of the endpoint: the keyless voice
+   * still reads Urdu, and a deployment that is only missing a billing key should
+   * not be a deployment where the speaker is dead.
+   */
+  if (!key) {
+    const spare = await keylessAudio(spokenInUrdu);
+    if (!spare) {
+      res.status(503).json({ error: 'voice-not-configured' });
+      return;
+    }
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Content-Length', String(spare.length));
+    res.status(200).send(spare);
+    return;
+  }
 
   const request = JSON.stringify({
     contents: [{ parts: [{ text: spokenInUrdu }] }],
@@ -269,6 +336,19 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   if (!inline?.data) {
+    /*
+     * Every metered model is spent or refusing. Before saying so, the keyless
+     * voice answers: a farmer pressing Listen cares that it speaks, not which
+     * model made the sound.
+     */
+    const spare = await keylessAudio(spokenInUrdu);
+    if (spare) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Content-Length', String(spare.length));
+      res.status(200).send(spare);
+      return;
+    }
+
     /* Every model answered "quota spent", which is the farmer's cue to try in a
        minute rather than a fault to report. */
     if (exhausted > 0 && exhausted === MODELS.length) {

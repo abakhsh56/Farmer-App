@@ -35,6 +35,65 @@ const OPENAI_DEFAULT_MODEL = 'gpt-4o-mini';
 // short answers also opt into the lower-latency thinking level explicitly.
 const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash';
 
+/**
+ * Models tried, in order, when the primary one is not serving.
+ *
+ * A hosted model is not always available: `gemini-3.8-flash` answered
+ * `503 UNAVAILABLE` ("currently experiencing high demand") for every request
+ * while 3.6/3.5/3-flash all answered the same prompt in about a second. One busy
+ * model must not turn into "the AI model is unavailable" in the app, so the
+ * client walks this chain once the primary reports that it cannot serve.
+ *
+ * The list is only used for Gemini; `GEMINI_FALLBACK_MODELS` replaces it.
+ */
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3-flash-preview',
+  // Each model carries its own free-tier quota, so a throttled 3.x family does
+  // not necessarily mean 2.5 is throttled too. It is the last resort, and it is
+  // also fast enough to answer a short grounded question.
+  'gemini-2.5-flash',
+  // A separate free-tier allowance again. When the daily quota of every model
+  // above ran out, this alias was still answering, and "no model could serve"
+  // turned every question into a refusal — a lite answer in both languages is
+  // worth far more to a farmer than an apology.
+  'gemini-flash-lite-latest',
+];
+
+/**
+ * How long a model that refused to serve is skipped for.
+ *
+ * `gemini-3.8-flash` spent weeks answering 503 in about six seconds; retrying it
+ * on the front of every request cost the request a third of its budget before
+ * the fallback was even tried. An isolate remembers which models just failed and
+ * starts from the next one, so the second and later questions go straight to a
+ * model that is answering. Best effort by design: a fresh isolate simply pays
+ * the first failed attempt again.
+ */
+const MODEL_COOLDOWN_MS = 60_000;
+const cooldowns = new Map<string, number>();
+
+/** Clears the cooldown memory. Used by tests so one case cannot leak into the next. */
+export function resetModelCooldowns(): void {
+  cooldowns.clear();
+}
+
+/** The primary model followed by the configured fallbacks, without duplicates. */
+function modelChain(): string[] {
+  const primary = modelName();
+  if (activeProvider() !== 'gemini') return [primary];
+  const configured = env('GEMINI_FALLBACK_MODELS');
+  const fallbacks = configured
+    ? configured.split(',').map((name) => name.trim()).filter((name) => name.length > 0)
+    : GEMINI_FALLBACK_MODELS;
+  const chain = [primary];
+  for (const name of fallbacks) {
+    if (!chain.includes(name)) chain.push(name);
+  }
+  return chain;
+}
+
 export type ProviderName = 'openai' | 'gemini';
 
 export type ChatMessage = {
@@ -74,6 +133,8 @@ type CallFailure = {
   detail: string;
   status?: number;
   retryAfterMs?: number;
+  /** The attempt was aborted by our own per-attempt cap. */
+  timedOut?: boolean;
 };
 
 type CallReply = { ok: true; text: string } | CallFailure;
@@ -149,6 +210,8 @@ export function providerStatus(): {
   configured: boolean;
   active: ProviderName | null;
   model: string | null;
+  /** Models tried, in order, when the primary one is not serving. */
+  fallbacks: string[];
   available: Record<ProviderName, boolean>;
   /** True when an OpenAI-compatible gateway overrides the vendor URL. The URL
    *  itself is not reported, and keys never are. */
@@ -159,6 +222,7 @@ export function providerStatus(): {
     configured: active !== null,
     active,
     model: active ? modelName() : null,
+    fallbacks: active ? modelChain().slice(1) : [],
     available: { openai: openAiUsable(), gemini: geminiKey() !== null },
     gateway: openAiGateway() !== null,
   };
@@ -177,6 +241,35 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * The provider's own explanation for a failed call.
+ *
+ * "Gemini answered 503" is true but useless when diagnosing; the body says
+ * *which* model and why, which is how the overloaded-model case was found. Only
+ * the error message is read — a provider error body never contains the key — and
+ * the result is bounded so a verbose payload cannot bloat a log line.
+ */
+async function providerDetail(response: Response, vendor: string, model: string): Promise<string> {
+  const fallback = `${vendor} answered ${response.status} for ${model}.`;
+  try {
+    const text = await response.text();
+    if (!text) return fallback;
+    let message = '';
+    try {
+      const parsed = JSON.parse(text) as { error?: { message?: string; status?: string } };
+      message = parsed.error?.message ?? '';
+    } catch {
+      message = text;
+    }
+    const cleaned = message.replace(/\s+/g, ' ').trim().slice(0, 200);
+    return cleaned
+      ? `${fallback} ${cleaned}`
+      : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* OpenAI                                                                     */
 /* -------------------------------------------------------------------------- */
@@ -184,13 +277,13 @@ function sleep(ms: number): Promise<void> {
 async function callOpenAi(
   messages: ChatMessage[],
   opts: { json?: boolean; temperature?: number; maxTokens?: number; signal: AbortSignal },
+  model: string,
 ): Promise<CallReply> {
   const key = openAiKey();
   const gateway = openAiGateway();
   if (!key && !gateway) {
     return { ok: false, reason: 'not_configured', detail: 'OPENAI_API_KEY is not set.' };
   }
-  const model = modelName();
 
   const base = gateway ?? 'https://api.openai.com/v1';
   const response = await fetch(`${base}/chat/completions`, {
@@ -214,7 +307,7 @@ async function callOpenAi(
     return {
       ok: false,
       reason: response.status === 429 ? 'rate_limited' : 'unreachable',
-      detail: `OpenAI answered ${response.status}.`,
+      detail: await providerDetail(response, 'OpenAI', model),
       status: response.status,
       retryAfterMs: retryAfterMs(response.headers.get('retry-after')),
     };
@@ -233,6 +326,15 @@ async function callOpenAi(
 
   if (choice?.finish_reason === 'content_filter') {
     return { ok: false, reason: 'refused', detail: 'The model declined to answer.' };
+  }
+  /*
+   * A capped reply is a half sentence, not an answer. Returning it would put
+   * "…according to the Punjab Agriculture Department" in front of a farmer with
+   * no English half and no conclusion, so it is treated as an unusable reply and
+   * retried — with the same cap that is the honest outcome, not invented text.
+   */
+  if (choice?.finish_reason === 'length') {
+    return { ok: false, reason: 'malformed', detail: 'The model ran out of output tokens before finishing.' };
   }
   if (text.length === 0) return { ok: false, reason: 'empty', detail: 'The model returned an empty answer.' };
 
@@ -258,10 +360,10 @@ async function callGemini(
     thinkingLevel?: 'low' | 'medium' | 'high';
     signal: AbortSignal;
   },
+  model: string,
 ): Promise<CallReply> {
   const key = geminiKey();
   if (!key) return { ok: false, reason: 'not_configured', detail: 'GEMINI_API_KEY is not set.' };
-  const model = modelName();
 
   const systemText = messages
     .filter((m) => m.role === 'system')
@@ -289,8 +391,11 @@ async function callGemini(
           /* Gemini 3.8 defaults to medium thinking. A short, grounded answer
              does not need that deliberation, and the default is what pushed
              the request past the gateway's 25s budget. Diagnosis leaves this
-             unset so its deeper reasoning is unchanged. */
-          ...(opts.thinkingLevel
+             unset so its deeper reasoning is unchanged.
+             `thinkingLevel` only exists on the 3.x models; sending it to 2.5
+             is a 400, which is how a fallback model would fail for a reason
+             that has nothing to do with it being unavailable. */
+          ...(opts.thinkingLevel && /^gemini-3/.test(model)
             ? { thinkingConfig: { thinkingLevel: opts.thinkingLevel } }
             : {}),
           ...(opts.json ? { responseMimeType: 'application/json' } : {}),
@@ -304,7 +409,7 @@ async function callGemini(
     return {
       ok: false,
       reason: response.status === 429 ? 'rate_limited' : 'unreachable',
-      detail: `Gemini answered ${response.status}.`,
+      detail: await providerDetail(response, 'Gemini', model),
       status: response.status,
       retryAfterMs: retryAfterMs(response.headers.get('retry-after')),
     };
@@ -334,6 +439,10 @@ async function callGemini(
   if (candidate?.finishReason === 'SAFETY') {
     return { ok: false, reason: 'refused', detail: 'The model declined to answer.' };
   }
+  /* Gemini reports a capped reply as MAX_TOKENS, and the text stops mid-sentence. */
+  if (candidate?.finishReason === 'MAX_TOKENS') {
+    return { ok: false, reason: 'malformed', detail: 'The model ran out of output tokens before finishing.' };
+  }
   if (text.length === 0) return { ok: false, reason: 'empty', detail: 'The model returned an empty answer.' };
 
   return { ok: true, text };
@@ -347,6 +456,12 @@ async function callGemini(
  * A single completion, from whichever vendor is configured.
  * `json` asks for a strict JSON object, which is how the diagnosis path gets
  * structured output without a second parsing model.
+ *
+ * The attempt loop walks a chain of models. Retrying one model that is refusing
+ * to serve wastes the request's whole budget, so a definitive "this model cannot
+ * serve" answer (503/404/429) moves straight to the next model, while a timeout
+ * or an unusable payload retries the same one. The deadline is shared by the
+ * whole chain: the worst case stays what it was before the chain existed.
  */
 export async function complete(
   messages: ChatMessage[],
@@ -354,7 +469,7 @@ export async function complete(
     json?: boolean;
     temperature?: number;
     maxTokens?: number;
-    /** Total budget across attempts. */
+    /** Total budget across attempts and models. */
     timeoutMs?: number;
     /** Per-attempt cap; the remainder of the total budget is still respected. */
     attemptTimeoutMs?: number;
@@ -376,50 +491,77 @@ export async function complete(
     };
   }
 
-  const model = modelName();
   const call = provider === 'gemini' ? callGemini : callOpenAi;
+  const chain = modelChain();
+  const now = Date.now();
+  const ready = chain.filter((name) => (cooldowns.get(name) ?? 0) <= now);
+  // When every model is cooling down, one of them has probably recovered. Try
+  // the whole chain rather than trusting a timestamp over reality.
+  const models = ready.length > 0 ? ready : chain;
   const maxAttempts = Math.max(1, Math.min(opts.maxAttempts ?? 3, 4));
   const deadline = Date.now() + Math.max(1_000, opts.timeoutMs ?? 25_000);
   let last: CallFailure | null = null;
   let attempts = 0;
 
-  while (attempts < maxAttempts) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
+  for (const model of models) {
+    if (last && !switchable(last)) break;
+    let modelAttempts = 0;
 
-    attempts += 1;
-    const controller = new AbortController();
-    const attemptMs = Math.min(opts.attemptTimeoutMs ?? 12_000, remaining);
-    const timer = setTimeout(() => controller.abort(), attemptMs);
+    while (modelAttempts < maxAttempts) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
 
-    try {
-      const reply = await call(messages, { ...opts, signal: controller.signal });
-      if (reply.ok) return { ok: true, text: reply.text, model, provider, attempts };
-      last = reply;
-      if (!retryable(reply) || attempts >= maxAttempts) break;
-    } catch (error) {
-      const name = error instanceof Error ? error.name : '';
-      const message = error instanceof Error ? error.message : 'unknown error';
-      last = {
-        ok: false,
-        reason: 'unreachable',
-        detail: name === 'AbortError' || /abort/i.test(message)
-          ? 'The model did not answer in time.'
-          : 'The model could not be reached.',
-      };
-      if (attempts >= maxAttempts) break;
-    } finally {
-      clearTimeout(timer);
+      modelAttempts += 1;
+      attempts += 1;
+      const controller = new AbortController();
+      const attemptMs = Math.min(opts.attemptTimeoutMs ?? 12_000, remaining);
+      const timer = setTimeout(() => controller.abort(), attemptMs);
+
+      try {
+        const reply = await call(messages, { ...opts, signal: controller.signal }, model);
+        if (reply.ok) {
+          cooldowns.delete(model);
+          return { ok: true, text: reply.text, model, provider, attempts };
+        }
+        last = reply;
+        // A model that says it cannot serve is skipped, not retried twice, and
+        // it is left out of the next request for a while.
+        if (switchable(reply)) {
+          cooldowns.set(model, Date.now() + MODEL_COOLDOWN_MS);
+          break;
+        }
+        if (!retryable(reply) || modelAttempts >= maxAttempts) break;
+      } catch (error) {
+        const name = error instanceof Error ? error.name : '';
+        const message = error instanceof Error ? error.message : 'unknown error';
+        const timedOut = name === 'AbortError' || /abort/i.test(message);
+        last = {
+          ok: false,
+          reason: 'unreachable',
+          detail: timedOut
+            ? 'The model did not answer in time.'
+            : 'The model could not be reached.',
+          timedOut,
+        };
+        // A model that runs past its cap is behaving like a model that is not
+        // serving; the next one may answer inside the remaining budget.
+        if (timedOut || modelAttempts >= maxAttempts) {
+          if (timedOut) cooldowns.set(model, Date.now() + MODEL_COOLDOWN_MS);
+          break;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      const backoff = Math.min(opts.retryBaseMs ?? 250, 2_000) * 2 ** (modelAttempts - 1);
+      const wait = last.retryAfterMs !== undefined
+        ? Math.min(last.retryAfterMs, left)
+        : Math.min(backoff + Math.floor(Math.random() * 100), left);
+      if (wait <= 0) continue;
+      await sleep(wait);
     }
-
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    const backoff = Math.min(opts.retryBaseMs ?? 250, 2_000) * 2 ** (attempts - 1);
-    const wait = last.retryAfterMs !== undefined
-      ? Math.min(last.retryAfterMs, left)
-      : Math.min(backoff + Math.floor(Math.random() * 100), left);
-    if (wait <= 0) continue;
-    await sleep(wait);
   }
 
   const failure = last ?? {
@@ -427,7 +569,15 @@ export async function complete(
     reason: 'unreachable' as const,
     detail: 'The model did not answer in time.',
   };
-  return { ...failure, provider, model, attempts };
+  return { ...failure, provider, model: models[0] ?? null, attempts };
+}
+
+/** True when another model in the chain is worth trying instead of retrying this one. */
+function switchable(failure: CallFailure): boolean {
+  if (failure.reason === 'rate_limited') return true;
+  if (failure.timedOut) return true;
+  if (failure.reason !== 'unreachable' || failure.status === undefined) return false;
+  return failure.status === 404 || failure.status === 429 || failure.status === 503;
 }
 
 function retryable(failure: CallFailure): boolean {

@@ -1,13 +1,22 @@
 import { Camera, Mic, Send, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { IMAGE_TARGET_BYTES, compressImage } from '@/chat/compressImage';
+import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { SectionLabel } from '@/components/SectionLabel';
 import { Button } from '@/components/ui/button';
 import { useCommunity } from '@/community/CommunityProvider';
 import { maxLengthFor } from '@/community/store';
 import { checkAttachment, isEmpty, isTooLong } from '@/community/validate';
 import { useSession } from '@/session/SessionProvider';
-import { AUTHORS, KINDS, PLACES, TOPICS, type PlaceId, type TopicId } from '@/data/community';
+import {
+  authorNameOf,
+  KINDS,
+  PLACES,
+  TOPICS,
+  type PlaceId,
+  type TopicId,
+} from '@/data/community';
 import { ASK_TIPS, ATTACHMENT_MAX_BYTES, VOICE_MAX_MS } from '@/data/community-rules';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
@@ -49,6 +58,8 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
   const [error, setError] = useState<MessageKey | null>(null);
   const [recording, setRecording] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  /* An image is framed before it is attached, and stored as the framed JPEG. */
+  const [crop, setCrop] = useState<File | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const stopTimer = useRef<number | null>(null);
 
@@ -82,6 +93,15 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices?.getUserMedia);
 
+  /** Puts a prepared file in the post, releasing whatever it replaces. */
+  const place = (file: Blob, name: string, kind: 'image' | 'video') => {
+    if (attachment?.url) release(attachment.url);
+    const url = URL.createObjectURL(file);
+    owned.current.push(url);
+    setError(null);
+    patch({ attachment: { kind, url, name } });
+  };
+
   const attach = (file: File | undefined) => {
     if (!file) return;
     const problem = checkAttachment(file);
@@ -89,18 +109,14 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
       setError(problem);
       return;
     }
-    if (attachment?.url) release(attachment.url);
-
-    const url = URL.createObjectURL(file);
-    owned.current.push(url);
-    setError(null);
-    patch({
-      attachment: {
-        kind: file.type.startsWith('video/') ? 'video' : 'image',
-        url,
-        name: file.name,
-      },
-    });
+    /* Same crop step as the chat and the assistant: one picture editor in the app,
+       not one per screen. Video is attached as it is — a crop would be a different
+       product. */
+    if (file.type.startsWith('image/')) {
+      setCrop(file);
+      return;
+    }
+    place(file, file.name, 'video');
   };
 
   const clearAttachment = () => {
@@ -256,6 +272,39 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
     </p>
   ) : null;
 
+  const cropDialog = crop ? (
+    <ImageCropDialog
+      file={crop}
+      aspect={4 / 3}
+      onCancel={() => setCrop(null)}
+      onConfirm={(blob) => {
+        const name = crop.name.replace(/\.[^.]+$/, '') || 'photo';
+        setCrop(null);
+        /* The same ceiling as a chat photo: 400 kB, so a post from a field costs a
+           farmer on 2G a moment rather than a minute. */
+        void compressImage(blob, { mimeType: 'image/jpeg' }).then((small) => {
+          if (small.blob.size > IMAGE_TARGET_BYTES) {
+            setError('community.error.fileSize');
+            return;
+          }
+          place(small.blob, `${name}.jpg`, 'image');
+        });
+      }}
+      onSkip={() => {
+        const name = crop.name.replace(/\.[^.]+$/, '') || 'photo';
+        const file = crop;
+        setCrop(null);
+        void compressImage(file, { mimeType: 'image/jpeg' }).then((small) => {
+          if (small.blob.size > IMAGE_TARGET_BYTES) {
+            setError('community.error.fileSize');
+            return;
+          }
+          place(small.blob, `${name}.jpg`, 'image');
+        });
+      }}
+    />
+  ) : null;
+
   /* ── a reply: one row, at the foot of the thread it belongs to ─────────── */
   if (isComment) {
     return (
@@ -263,7 +312,7 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
         {parent ? (
           <p className="flex items-center gap-2 text-label text-muted-foreground">
             <span className="truncate">
-              {t('community.reply.to', { name: t(AUTHORS[parent.author].nameKey) })}
+              {t('community.reply.to', { name: authorNameOf(parent, t) })}
             </span>
             <button
               type="button"
@@ -303,6 +352,8 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
             <Send className="size-4 rtl:rotate-180" aria-hidden />
           </Button>
         </div>
+
+        {cropDialog}
       </div>
     );
   }
@@ -327,7 +378,9 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
       ) : null}
 
       <label className="sr-only" htmlFor={`community-${mode}`}>
-        {mode === 'story' ? t('community.story.placeholder') : placeholderKey(draft.kind)}
+        {mode === 'story'
+          ? t('community.story.placeholder')
+          : t(placeholderKey(draft.kind))}
       </label>
       <textarea
         id={`community-${mode}`}
@@ -399,6 +452,8 @@ export function Composer({ mode, onClose }: { mode: ComposerMode; onClose: () =>
           {mode === 'story' ? t('community.add') : t('community.post')}
         </Button>
       </div>
+
+      {cropDialog}
     </div>
   );
 }

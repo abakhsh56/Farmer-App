@@ -54,6 +54,7 @@ import type {
   Sourced,
   StockistQuery,
   WeatherDay,
+  WeatherHour,
   WeatherNow,
   WeatherProvider,
 } from '../types';
@@ -127,6 +128,7 @@ export class DevelopmentWeatherProvider implements WeatherProvider {
         windDir: 'SW',
         conditionText: 'Clear',
         conditionKey: 'weather.condition',
+        dewPointC: 19.8,
       },
       sourceLabel: this.name,
       observedAt: t - 12 * MINUTE,
@@ -162,6 +164,45 @@ export class DevelopmentWeatherProvider implements WeatherProvider {
       sourceLabel: this.name,
       observedAt: t - 30 * MINUTE,
       fetchedAt: t,
+      freshness: 'fresh',
+      status: 'development',
+    };
+    }
+
+  /* A deterministic hour-by-hour day for the dev card: a safe window at 6–9, wind
+   that closes it mid-morning, and rain from 16:00. The advisory engine is real;
+   only the weather is a fixture. */
+  async hourly(_point: GeoPoint, hours = 24): Promise<Sourced<WeatherHour[]>> {
+    const now = this.now();
+    const six = new Date(now);
+    six.setHours(6, 0, 0, 0);
+    if (now >= six.getTime()) six.setDate(six.getDate() + 1);
+
+    const out: WeatherHour[] = [];
+    for (let index = 0; index < Math.max(6, Math.min(hours, 24)); index += 1) {
+      const at = six.getTime() + index * HOUR;
+      const hour = new Date(at).getHours();
+      const safe = hour >= 6 && hour <= 9;
+      const rainy = hour >= 16 && hour <= 18;
+      const windy = hour >= 10 && hour <= 15;
+      out.push({
+        at,
+        tempC: safe ? 27 : rainy ? 29 : windy ? 34 : 25,
+        humidityPct: safe ? 55 : rainy ? 72 : 42,
+        windKph: safe ? 9 : windy ? 22 : rainy ? 14 : 10,
+        precipMm: rainy ? 1.4 : 0,
+        precipChancePct: rainy ? 72 : safe ? 5 : 12,
+        dewPointC: safe ? 20 : rainy ? 23 : 18,
+        conditionText: rainy ? 'Light rain' : 'Clear',
+        conditionKey: rainy ? 'weather.condition.rain' : 'weather.condition.clear',
+      });
+    }
+
+    return {
+      data: out,
+      sourceLabel: this.name,
+      observedAt: now - 12 * MINUTE,
+      fetchedAt: now,
       freshness: 'fresh',
       status: 'development',
     };
@@ -289,8 +330,57 @@ type KnowledgeEntry = {
   topic: string;
   keywords: readonly string[];
   answer: string;
+  /** The authored Urdu body. Answers are written in both languages. */
+  answerUr: string;
   provenance: string;
 };
+
+/**
+ * A bilingual answer, in the same two-section shape the server model returns.
+ *
+ * The development provider is deterministic, but it must not be *monolingual*:
+ * the screen and the voice are tested against this text, and an English-only
+ * fixture hid the case where an Urdu answer was read aloud with English in it.
+ */
+function bilingual(urdu: string, english: string): string {
+  return `اردو: ${urdu}\n\nEnglish: ${english}`;
+}
+
+/**
+ * Small talk and identity, answered rather than refused.
+ *
+ * A farmer opening the chat with "salam" used to get "this is not a farming
+ * question", which reads as a broken assistant. Greetings and "what can you
+ * do" are part of a conversation and carry no agricultural claim.
+ */
+function socialReply(question: string): string | null {
+  const text = question.trim();
+  if (/^(assalam|assalamualaikum|salam|aoa|hello|hi\b|hey\b|السلام|سلام)/i.test(text)) {
+    return bilingual(
+      'وعلیکم السلام! میں آپ کا فارم اسسٹنٹ ہوں۔ اپنی فصل، بیماری، موسم، منڈی بھاؤ یا قریبی دکان کے بارے میں پوچھیں۔',
+      'Assalam o alaikum. I am your farm assistant. Ask me about your crop, a disease, the weather, mandi rates or a nearby shop.',
+    );
+  }
+  if (/kia\s*ha+l|kya\s*ha+l|kaise\s*ho|kais[ae]\s*hai|how\s+are\s+you|کیا\s*حال|کیسے\s*ہو/i.test(text)) {
+    return bilingual(
+      'میں ٹھیک ہوں، شکریہ۔ آپ کی فصل کیسی ہے؟ کسی بیماری، کیڑے یا موسم کے بارے میں پوچھ سکتے ہیں۔',
+      'I am well, thank you. How is your crop? You can ask me about a disease, a pest or the weather.',
+    );
+  }
+  if (/who are you|tum kon|aap kaun|your name|what can you do|kya kar sakte|help me|madad/i.test(text)) {
+    return bilingual(
+      'میں اس ایپ کا فارم اسسٹنٹ ہوں۔ میں فصل، کیڑے، بیماری، موسم، منڈی بھاؤ اور قریبی دکانوں کے سوالوں میں مدد کرتا ہوں۔',
+      'I am this app’s farm assistant. I help with crops, pests, diseases, weather, mandi rates and nearby shops.',
+    );
+  }
+  if (/thank|shukriya|شکریہ/i.test(text)) {
+    return bilingual(
+      'خوش رہیں۔ کوئی اور سوال ہو تو ضرور پوچھیں۔',
+      'You are welcome. Ask again any time.',
+    );
+  }
+  return null;
+}
 
 /**
  * A small, deliberately limited knowledge base.
@@ -310,6 +400,32 @@ const KNOWLEDGE: readonly KnowledgeEntry[] = [
     keywords: ['pink bollworm', 'گلابی سنڈی', 'bollworm', 'cotton pest'],
     answer:
       'Pink bollworm is managed by destroying infested bolls, avoiding late sowing, and rotating the mode of action between sprays so resistance does not build up. Confirm the pest on the plant before spraying.',
+    answerUr:
+      'گلابی سنڈی کے حملے والی گوٹیاں تلف کریں، دیر سے بوائی سے بچیں، اور سپرے کے طریقے بدلتے رہیں تاکہ مزاحمت نہ بنے۔ سپرے سے پہلے پودے پر کیڑے کی تصدیق کریں۔',
+    provenance: 'Extension bulletin, reviewed',
+  },
+  {
+    id: 'thrips-cotton',
+    version: 1,
+    cropCode: 'cotton',
+    topic: 'pest',
+    keywords: ['thrips', 'تھرپس', 'thrips attack', 'چھوٹا کیڑا'],
+    answer:
+      'Thrips are tiny insects that rasp the leaf and leave silvery patches and curled edges. Check the underside of young leaves early in the morning, keep the field free of weeds that shelter them, and confirm the pest before any spray.',
+    answerUr:
+      'تھرپس بہت چھوٹے کیڑے ہیں جو پتے کو رگڑ کر چاندی جیسے دھبے اور مڑے کنارے چھوڑتے ہیں۔ صبح سویرے نئے پتوں کے نیچے دیکھیں، جڑی بوٹیاں صاف رکھیں، اور سپرے سے پہلے کیڑے کی تصدیق کریں۔',
+    provenance: 'Extension bulletin, reviewed',
+  },
+  {
+    id: 'disease-basics',
+    version: 1,
+    cropCode: null,
+    topic: 'agronomy',
+    keywords: ['bimari kyun', 'bimari q', 'why disease', 'disease why', 'بیماری کیوں', 'بیماری'],
+    answer:
+      'Crop diseases usually need three things together: a susceptible plant, a pathogen present in the field or seed, and weather that favours it — often damp leaves or a long humid spell. Removing infected residue, using clean seed and improving air and drainage reduce the next attack. Confirm the disease on the plant before treating it.',
+    answerUr:
+      'فصل کی بیماری عام طور پر تین چیزیں اکٹھی ہونے پر لگتی ہے: حساس پودا، کھیت یا بیج میں موجود جرثومہ، اور موافق موسم — اکثر گیلے پتے یا لمبی نمی۔ متاثرہ باقیات ہٹانا، صاف بیج اور ہوا و نکاس بہتر کرنا اگلا حملہ کم کرتا ہے۔ علاج سے پہلے پودے پر بیماری کی تصدیق کریں۔',
     provenance: 'Extension bulletin, reviewed',
   },
   {
@@ -320,6 +436,8 @@ const KNOWLEDGE: readonly KnowledgeEntry[] = [
     keywords: ['wheat sowing', 'گندم', 'sowing time', 'late sowing'],
     answer:
       'Wheat yields fall sharply with late sowing. Sowing in the recommended window with a seed rate adjusted for the delay protects more yield than increasing fertiliser later.',
+    answerUr:
+      'دیر سے بوائی سے گندم کی پیداوار تیزی سے کم ہوتی ہے۔ مقررہ وقت پر بوائی اور تاخیر کے مطابق بیج کی شرح بڑھانا بعد میں کھاد بڑھانے سے زیادہ پیداوار بچاتا ہے۔',
     provenance: 'Extension bulletin, reviewed',
   },
   {
@@ -330,6 +448,8 @@ const KNOWLEDGE: readonly KnowledgeEntry[] = [
     keywords: ['spray', 'wind', 'safety', 'drift'],
     answer:
       'Spray when the wind is light and steady. High wind causes drift onto neighbouring fields and reduces the dose reaching the target, and it is a legal and health risk.',
+    answerUr:
+      'سپرے اس وقت کریں جب ہوا ہلکی اور یکساں ہو۔ تیز ہوا سے سپرے پڑوسی کھیتوں پر اڑتا ہے اور نشانے تک کم پہنچتا ہے؛ یہ صحت اور قانون کے لیے بھی خطرہ ہے۔',
     provenance: 'Extension bulletin, reviewed',
   },
 ];
@@ -344,6 +464,42 @@ export class DevelopmentAiProvider implements AiProvider {
   readonly name = 'Development AI (deterministic)';
 
   async ask(question: string, context: AiContext): Promise<AiAnswer> {
+    const social = socialReply(question);
+    if (social) {
+      return {
+        gate: 'agriculture',
+        confidence: 75,
+        text: social,
+        citations: [],
+        escalate: false,
+        caveats: ['General conversation with the development assistant.'],
+        generation: 'model',
+      };
+    }
+
+    /*
+     * "Which disease is spreading around me?" is a real, frequent question and
+     * this build has no area-level advisory feed to answer it from. Inventing
+     * one would be the exact failure the product is against, so it is answered
+     * with where the data actually lives instead of a blanket "not covered".
+     * The server build answers the same question from the approved
+     * recommendation feed.
+     */
+    if (/(?:ird\s*gird|aas\s*paas|around\s+me|nearby|آس\s*پاس|علاقے)/i.test(question) &&
+        /(?:bimari|disease|pest|keera|بیماری|کیڑا)/i.test(question)) {
+      return {
+        gate: 'agriculture',
+        confidence: 58,
+        text: bilingual(
+          'اس بلڈ میں علاقے کی بیماریوں کا الگ ڈیٹا موجود نہیں، اس لیے میں قیاس نہیں کروں گا۔ ہوم کارڈ کے مشورے دیکھیں اور اپنے قریبی زراعت دفتر سے تصدیق کریں۔',
+          'This build has no area-level disease feed, so I will not guess. Check the advisories on Home and confirm with your local agriculture office.',
+        ),
+        citations: [],
+        escalate: false,
+        caveats: ['No area-level advisory data is available in this build.'],
+      };
+    }
+
     const verdict = domainGate(question);
     if (verdict !== 'agriculture') {
       return {
@@ -389,7 +545,7 @@ export class DevelopmentAiProvider implements AiProvider {
     return {
       gate: 'agriculture',
       confidence,
-      text: best.entry.answer,
+      text: bilingual(best.entry.answerUr, best.entry.answer),
       citations: [{ kind: 'knowledge', label: best.entry.topic, version: best.entry.version }],
       escalate: confidence < AI_CONFIDENCE_THRESHOLD,
       caveats,
@@ -595,7 +751,7 @@ const DEALER_FIXTURE: readonly DealerFixture[] = [
    * testable from the top — at the maximum radius the list must still not contain
    * it, which is only provable if there is something on the other side of the line.
    */
-  { id: 'dealer.farMandi', name: 'Far Mandi Depot', point: atDistanceKm(112, 0.99), tags: ['fertilizer'], verifiedDaysAgo: 30, openingHours: '9am – 7pm', hours: [9, 19], accepting: true, syncState: 'fresh', syncedHoursAgo: 1, address: 'Mandi Road, Gujrat', phone: '+92 300 1122334', about: 'Bulk fertiliser depot on the Gujrat mandi road, beyond the app’s search ceiling.', establishedYear: 2003 },
+  { id: 'dealer.farMandi', name: 'Far Mandi Depot', point: atDistanceKm(162, 0.99), tags: ['fertilizer'], verifiedDaysAgo: 30, openingHours: '9am – 7pm', hours: [9, 19], accepting: true, syncState: 'fresh', syncedHoursAgo: 1, address: 'Mandi Road, Gujrat', phone: '+92 300 1122334', about: 'Bulk fertiliser depot on the Gujrat mandi road, beyond the app’s search ceiling.', establishedYear: 2003 },
 ];
 
 const DEALER_PRODUCTS: Readonly<Record<string, readonly DealerProduct[]>> = {
@@ -628,7 +784,7 @@ const DEALER_PRODUCTS: Readonly<Record<string, readonly DealerProduct[]>> = {
 
 export class DevelopmentDealerProvider implements DealerProvider {
   readonly name = 'Development dealer directory';
-  readonly maxRadiusKm = 100 as const;
+  readonly maxRadiusKm = 150 as const;
 
   constructor(
     private readonly now: () => number = Date.now,

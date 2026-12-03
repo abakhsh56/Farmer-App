@@ -1,6 +1,6 @@
 import { ChevronLeft, Heart, MessageSquare } from 'lucide-react';
 import { useCommunity } from '@/community/CommunityProvider';
-import { AUTHORS, bodyText, ME } from '@/data/community';
+import { authorIsExpert, authorNameOf, bodyText, ME } from '@/data/community';
 import { formatNumber, formatRelativeTime } from '@/i18n/format';
 import { useLocale } from '@/i18n/LocaleProvider';
 import { Composer } from './Composer';
@@ -47,9 +47,7 @@ export function ThreadView() {
           <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
         </button>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-subheading">
-            {t(AUTHORS[openPost.author].nameKey)}
-          </span>
+          <span className="block truncate text-subheading">{authorNameOf(openPost, t)}</span>
           <span className="block truncate text-caption text-muted-foreground">
             {postMeta(
               {
@@ -65,6 +63,7 @@ export function ThreadView() {
         <PostOptions
           postId={openPost.id}
           author={openPost.author}
+          authorName={openPost.authorName}
           target="post"
           reported={openPost.reported}
         />
@@ -107,20 +106,20 @@ export function ThreadView() {
         {rows.length > 0 ? (
           <ul className="mt-4 space-y-3.5">
             {rows.map(({ comment, depth }) => {
-              const name = t(AUTHORS[comment.author].nameKey);
+              const name = authorNameOf(comment, t);
               const answeringMe = replyDraft.parentId === comment.id;
               return (
                 <li
                   key={comment.id}
-                  className={depth > 0 ? 'ps-6' : undefined}
+                  className={`community-enter ${depth > 0 ? 'ps-6' : ''}`}
                   data-depth={depth}
                 >
                   <div className="flex gap-2.5">
-                    <AuthorAvatar author={comment.author} size="sm" />
+                    <AuthorAvatar entry={comment} size="sm" />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-body-sm font-medium">{name}</span>
-                        {AUTHORS[comment.author].expert ? <ExpertBadge /> : null}
+                        {authorIsExpert(comment) ? <ExpertBadge /> : null}
                         <span className="text-caption text-muted-foreground">
                           {formatRelativeTime(comment.createdAt, now, t)}
                         </span>
@@ -157,6 +156,7 @@ export function ThreadView() {
                           postId={openPost.id}
                           commentId={comment.id}
                           author={comment.author}
+                          authorName={comment.authorName}
                           target="comment"
                           reported={comment.reported}
                         />

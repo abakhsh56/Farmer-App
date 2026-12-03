@@ -43,6 +43,7 @@ import {
 import { MarketplaceDealerProvider } from './providers/marketplace';
 import { ChainedDealerProvider } from './providers/fallback';
 import { OpenMeteoWeatherProvider } from './providers/openMeteo';
+import { ChainedWeatherProvider } from './providers/weatherChain';
 import { SupabaseOtpProvider } from './providers/supabaseAuth';
 import { DemoOtpProvider } from './providers/demoAuth';
 import { demoAuth, type DemoAuthConfig } from './demoAuth';
@@ -102,10 +103,17 @@ export function createServices(
    * branches later. The normalised table is preferred when there is a backend;
    * the vendor directly is the keyless path; the fixture is what the tests and an
    * unconfigured build use.
+   *
+   * The normalised table is never asked alone. It is a table some other process
+   * has to keep warm, and its forecast feed has never been deployed, so reading
+   * only that source is what made "weather is not working" return in every
+   * environment: an empty cell answer looked exactly like a dead service. The
+   * chain asks the table first and Open-Meteo second, so a farmer always gets a
+   * live reading and the card still names the source that answered.
    */
   const weather: WeatherProvider =
     config.weather.provider === 'supabase'
-      ? new SupabaseWeatherProvider()
+      ? new ChainedWeatherProvider([new SupabaseWeatherProvider(), new OpenMeteoWeatherProvider()])
       : config.weather.provider === 'open-meteo'
         ? new OpenMeteoWeatherProvider()
         : new DevelopmentWeatherProvider();
@@ -123,7 +131,20 @@ export function createServices(
   const dealer: DealerProvider =
     resolved.dealer === 'marketplace'
       ? backendLive
-        ? new ChainedDealerProvider([new SupabaseDealerProvider(), new MarketplaceDealerProvider()])
+        ? /*
+           * The live dealer network first, the app's own projection second.
+           *
+           * The order was the other way round, on the argument that the
+           * projection is what the rest of the app reads. On staging that meant a
+           * farmer in Lahore saw four seeded reference shops 70–100 km away while
+           * the dealer platform held a real Lahore branch 12 km away with an
+           * approved listing — the projection answered, so the marketplace was
+           * never asked. The projection is now the fallback: it is where a shop
+           * this app already knows (a connected shop, a synced profile) still
+           * appears when the network is unreachable. See `providers/fallback` for
+           * why an empty answer does not end the question either way.
+           */
+          new ChainedDealerProvider([new MarketplaceDealerProvider(), new SupabaseDealerProvider()])
         : new MarketplaceDealerProvider()
       : resolved.dealer === 'supabase'
         ? new SupabaseDealerProvider()

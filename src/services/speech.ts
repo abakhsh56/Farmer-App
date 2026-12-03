@@ -74,13 +74,14 @@ const CHUNK_CHARS = 180;
 const RATE = 0.95;
 
 /**
- * A shade under full volume.
+ * Full volume.
  *
- * Advice is read in a field, often with the phone held close, and the voice's own
- * level is louder than a person speaking at that distance. This is the one
- * control that makes it comfortable without making it inaudible beside a tractor.
+ * The speaker pill exists to be heard in a field, often beside a tractor. At 0.8
+ * the device voice was comfortable at a desk but needed a second press and a walk
+ * to a quieter spot outdoors; the farmer asked for it loud, so it is loud. The
+ * device volume buttons remain the control for a quieter place.
  */
-const VOICE_VOLUME = 0.8;
+const VOICE_VOLUME = 1;
 
 /**
  * The speech engine, read through a check rather than assumed.
@@ -192,9 +193,96 @@ let voiceToken = 0;
 /** Object URLs handed to the element and not yet freed — one per part unplayed. */
 let voiceUrls: string[] = [];
 
+/**
+ * A quarter-second of silence, played inside the press.
+ *
+ * The app's Urdu voice is fetched before it can be heard, and a WebView refuses
+ * `play()` once the press that authorised it has finished — the button looked
+ * pressed and the farmer heard nothing. Playing a silent clip synchronously in
+ * the handler unlocks this one element for the rest of the press, so the real
+ * audio that arrives a moment later is allowed to start.
+ */
+let silentClipUrl: string | null = null;
+
+/** A short, genuinely silent WAV, made once on this device. */
+function silentClip(): string {
+  if (silentClipUrl) return silentClipUrl;
+  const rate = 8000;
+  const samples = 400;
+  const buffer = new ArrayBuffer(44 + samples);
+  const view = new DataView(buffer);
+  const ascii = (offset: number, text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      view.setUint8(offset + index, text.charCodeAt(index));
+    }
+  };
+  ascii(0, 'RIFF');
+  view.setUint32(4, 36 + samples, true);
+  ascii(8, 'WAVE');
+  ascii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  ascii(36, 'data');
+  view.setUint32(40, samples, true);
+  /* 8-bit PCM is unsigned: half-scale is silence, zero would be a click. */
+  for (let index = 0; index < samples; index += 1) view.setUint8(44 + index, 128);
+  silentClipUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+  return silentClipUrl;
+}
+
+/** Unlocks the shared audio element while a finger is still on the control. */
+export function primeSpeechPlayback(): void {
+  if (typeof window === 'undefined' || typeof window.Audio === 'undefined') return;
+  const element = (voicePlayer ??= new window.Audio());
+  element.muted = true;
+  element.src = silentClip();
+  void element.play().then(
+    () => {
+      element.muted = false;
+    },
+    () => {
+      /* The press reports its own failure; this unlock is best effort. */
+      element.muted = false;
+    },
+  );
+}
+
 function freeVoiceUrl(url: string): void {
   voiceUrls = voiceUrls.filter((pending) => pending !== url);
-  URL.revokeObjectURL(url);
+  /* Only an object URL is ours to revoke; a keyless part is a remote URL. */
+  if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+}
+
+/**
+ * The keyless Urdu voice, used only when the app's own voice cannot be made.
+ *
+ * The app's voice is a cloud model, and a cloud model has a daily quota. On
+ * 2026-11-29 every TTS model answered `429` on the same key, so a pressed
+ * speaker did nothing at all and said "the voice could not be played" — the
+ * feature's whole purpose failing for a billing reason the farmer cannot act on.
+ *
+ * So there is one more voice, and it is the one that needs no key and no quota:
+ * the same Urdu reader the search engine uses. It is deliberately last and it is
+ * never mixed with the app's voice — a press is answered by exactly one voice, so
+ * the farmer hears one accent instead of two. Each part is short because that
+ * endpoint reads a short phrase at a time; the parts are the same sentence splits
+ * the app voice already uses, so the joins still land on punctuation.
+ */
+const KEYLESS_VOICE = 'https://translate.google.com/translate_tts';
+
+/** One URL per part, in reading order. Urdu is asked for explicitly. */
+export function keylessVoiceUrls(text: string): string[] {
+  return splitForSpeech(text, 170)
+    .filter((part) => part.trim().length > 0)
+    .map(
+      (part) =>
+        `${KEYLESS_VOICE}?ie=UTF-8&client=tw-ob&tl=ur&q=${encodeURIComponent(part.trim())}`,
+    );
 }
 
 /** Drops everything waiting to be played. Called by a stop, and by a new press. */
@@ -295,22 +383,34 @@ export async function speakWithAppVoice(
     );
   };
 
-  const spoken = await synthesiseUrduSpeech(text, (audio) => {
-    /* The farmer stopped, or pressed again, while this part was being made. */
-    if (token !== voiceToken) return;
-    const url = URL.createObjectURL(audio);
-    voiceUrls.push(url);
-    queue.push(url);
-    handed += 1;
-    pump();
-  });
+  let spoken = false;
+  try {
+    spoken = await synthesiseUrduSpeech(text, (audio) => {
+      /* The farmer stopped, or pressed again, while this part was being made. */
+      if (token !== voiceToken) return;
+      const url = URL.createObjectURL(audio);
+      voiceUrls.push(url);
+      queue.push(url);
+      handed += 1;
+      pump();
+    });
+  } catch {
+    /*
+     * The app's voice is out of quota, or unreachable. That is not the farmer's
+     * problem to read about: the keyless Urdu voice below answers instead, and
+     * only if that fails too does the press go unanswered (see `answer(false)`).
+     */
+    spoken = false;
+  }
 
   synthesisFinished = true;
   if (token !== voiceToken) {
     /* A newer press owns the voice now, and it must not have its state cleared. */
     answer(true);
   } else if (!spoken && handed === 0) {
-    answer(false);
+    const keyless = keylessVoiceUrls(text);
+    if (keyless.length === 0) answer(false);
+    else queue.push(...keyless);
   }
   pump();
 
@@ -326,7 +426,7 @@ export async function speakWithAppVoice(
  */
 export function warmAppVoice(text: string): void {
   void import('./cloudVoice')
-    .then((voice) => voice.warmUrduVoice(text))
+    .then((voice) => voice.prewarmUrduVoice(text))
     .catch(() => undefined);
 }
 
@@ -371,7 +471,8 @@ export function stopSpeaking(): void {
   engine()?.synth.cancel();
 
   /* Bumping the token is what stops the queue: a part still being made is
-     dropped, and the pump refuses to hand over the next one. */
+     dropped, and the pump refuses to hand over the next one. A keyless part is a
+     remote URL, so the element is paused rather than its source revoked. */
   voiceToken += 1;
   if (voicePlayer) {
     voicePlayer.onended = null;

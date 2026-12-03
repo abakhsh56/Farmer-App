@@ -27,7 +27,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { PROFILE_POINT } from '@/data/dealers';
+import { MAX_RADIUS_KM, PROFILE_POINT } from '@/data/dealers';
+import { onCatalogChange } from './catalogRealtime';
 import { useServices, type Services } from './registry';
 import type {
   DealerProduct,
@@ -40,6 +41,7 @@ import type {
   ProductSearchQuery,
   Sourced,
   WeatherDay,
+  WeatherHour,
   WeatherNow,
 } from './types';
 
@@ -59,15 +61,198 @@ export type Resource<T> = {
 
 const EMPTY: readonly never[] = [];
 
+/**
+ * What has already been read, by request.
+ *
+ * A screen that is closed and reopened — a shop tapped, backed out of, tapped
+ * again; a tab visited twice — used to go back to its spinner and pay for the same
+ * read a second time. The answer is kept here, per services object, so the second
+ * open paints the content it just had and revalidates behind it. One entry per
+ * request key, so a different radius is still a different answer and can never
+ * wear the old one's heading.
+ *
+ * It lives outside React on purpose: the store that owns "what is near me" is the
+ * service layer, not the screen that happens to be mounted. That is also why it is
+ * keyed on a `WeakMap` of `Services`: a test that supplies its own providers gets
+ * its own cache, and nothing leaks between runs.
+ */
+type Remembered = { value: unknown; at: number };
+
+const READ_CACHE = new WeakMap<object, Map<string, Remembered>>();
+
+/** Reads already on the wire, so two mounts of one request cost one call. */
+const IN_FLIGHT = new WeakMap<object, Map<string, Promise<unknown>>>();
+
+/** Entries kept before the oldest is dropped; a session cannot grow without end. */
+const CACHE_LIMIT = 80;
+
+/**
+ * How long a remembered answer may stand in for a fresh one.
+ *
+ * The cache exists so reopening a shop or a tab is instant, not so yesterday's
+ * price can be read as today's. A cached entry older than this is treated as
+ * absent: the screen goes back to its loading skeleton and asks again, instead of
+ * painting an old price — or an old stock count — with no request behind it. Five
+ * minutes is long enough to cover a farmer walking between screens and short
+ * enough that no price is ever shown as current after it could have changed.
+ */
+const CACHE_TTL_MS = 5 * 60_000;
+
+function cacheOf(services: Services): Map<string, Remembered> {
+  let cache = READ_CACHE.get(services);
+  if (!cache) {
+    cache = new Map();
+    READ_CACHE.set(services, cache);
+  }
+  return cache;
+}
+
+function remembered<T>(services: Services, key: string): Sourced<T> | null {
+  const cache = cacheOf(services);
+  const hit = cache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > CACHE_TTL_MS) {
+    cache.delete(key);
+    return null;
+  }
+  return hit.value as Sourced<T>;
+}
+
+/**
+ * A shop that a list already answered for.
+ *
+ * Opening a shop used to ask the dealer service again, over the widest reach, and
+ * the page sat on a spinner while the list that had just shown the shop was still
+ * on screen underneath. The list is the same projection and the same facts, so it
+ * is read here first: the page opens with content and the live read updates it.
+ * Only the dealer list is scanned — a product hit has a different shape.
+ */
+function dealerFromLists(services: Services, dealerId: string): DealerSummary | null {
+  for (const [key, entry] of cacheOf(services)) {
+    if (!key.startsWith('dealers:')) continue;
+    /* The same ceiling as any other remembered answer: a shop found by an old
+       search must not open onto re-priced stock it never read. */
+    if (Date.now() - entry.at > CACHE_TTL_MS) continue;
+    const sourced = entry.value as Sourced<DealerSummary[]>;
+    const hit = sourced.data?.find((dealer) => dealer?.id === dealerId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function remember<T>(services: Services, key: string, value: Sourced<T>): void {
+  const cache = cacheOf(services);
+  cache.set(key, { value, at: Date.now() });
+  while (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+/**
+ * One call per request, however many screens ask for it.
+ *
+ * The dealer list, the shop page and the product page all read the same projection
+ * through different hooks; mounting two of them while one request was in flight
+ * made the same request twice and doubled the wait on a slow line.
+ */
+function sharedLoad<T>(
+  services: Services,
+  key: string,
+  load: (services: Services) => Promise<Sourced<T>>,
+): Promise<Sourced<T>> {
+  let pending = IN_FLIGHT.get(services);
+  if (!pending) {
+    pending = new Map();
+    IN_FLIGHT.set(services, pending);
+  }
+
+  const running = pending.get(key);
+  if (running) return running as Promise<Sourced<T>>;
+
+  const requests = pending;
+  const promise = load(services).finally(() => requests.delete(key));
+  requests.set(key, promise as Promise<unknown>);
+  return promise;
+}
+
+/**
+ * How soon a live read asks again.
+ *
+ * Two mechanisms, in this order.
+ *
+ * 1. Realtime (`catalogRealtime`) hears the app's own catalogue tables change and
+ *    re-reads at once — measured end to end at well under a second.
+ * 2. The dealer platform is a different project this app cannot make emit events,
+ *    so its live network is re-read on this timer while the screen is visible.
+ *    One second is the fallback that keeps a change from ever being more than a
+ *    second stale without a socket, and it is skipped entirely while the page is
+ *    hidden or the phone is offline.
+ */
+const LIVE_REFRESH_MS = 1000;
+
+/**
+ * One timer for the whole app.
+ *
+ * Every live read used to own an interval, so three screens' worth of reads fired
+ * in three drifting streams — measured at 3.6 requests a second instead of one
+ * pass a second — and each one paid its own visibility listeners. They all join
+ * this instead: a single tick wakes every mounted live read together, and the
+ * timer exists only while something is listening.
+ */
+const liveReads = new Set<() => void>();
+let liveTimer: number | null = null;
+
+function wakeLiveReads() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  for (const revalidate of liveReads) void revalidate();
+}
+
+function joinLiveReads(revalidate: () => void): () => void {
+  liveReads.add(revalidate);
+  if (liveTimer === null) {
+    liveTimer = window.setInterval(wakeLiveReads, LIVE_REFRESH_MS);
+    document.addEventListener('visibilitychange', wakeLiveReads);
+    window.addEventListener('focus', wakeLiveReads);
+    window.addEventListener('online', wakeLiveReads);
+  }
+  return () => {
+    liveReads.delete(revalidate);
+    if (liveReads.size === 0 && liveTimer !== null) {
+      window.clearInterval(liveTimer);
+      liveTimer = null;
+      document.removeEventListener('visibilitychange', wakeLiveReads);
+      window.removeEventListener('focus', wakeLiveReads);
+      window.removeEventListener('online', wakeLiveReads);
+    }
+  };
+}
+
 function useResource<T>(
   key: string,
   empty: T,
   load: (services: Services) => Promise<Sourced<T>>,
   enabled = true,
+  /** Keep the answer current on its own, for a read whose source can change. */
+  live = false,
 ): Resource<T> {
   const services = useServices();
   const [attempt, setAttempt] = useState(0);
-  const [sourced, setSourced] = useState<Sourced<T> | null>(null);
+  /**
+   * The last answer *and the request it answers*.
+   *
+   * Keeping the data without its key was how "4 dealers within 10 km" once named
+   * four shops 70–100 km away: the heading read the new radius while the list was
+   * still the old answer. An answer is now only shown for the request that asked
+   * it — a changed radius or area is a loading state, never a stale list wearing a
+   * new label.
+   */
+  const [sourcedState, setSourcedState] = useState<{ key: string; value: Sourced<T> } | null>(() => {
+    /* Opened again on the same request: the content it had is already here. */
+    const hit = remembered<T>(services, key);
+    return hit ? { key, value: hit } : null;
+  });
   const [error, setError] = useState<string | null>(null);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
   const [inFlight, setInFlight] = useState(enabled);
@@ -78,9 +263,16 @@ function useResource<T>(
   const loadRef = useRef(load);
   loadRef.current = load;
 
+  /** The request on screen, readable from a callback that started earlier. */
+  const keyRef = useRef(key);
+  keyRef.current = key;
+
   useEffect(() => {
     if (!enabled) {
-      setInFlight(false);
+      /* Disabled is "not asked yet", not "asked and got nothing". Leaving the
+         spinner state on is what stops a screen printing "0 dealers" before the
+         saved location has even been restored. */
+      setInFlight(true);
       return;
     }
     let cancelled = false;
@@ -88,9 +280,10 @@ function useResource<T>(
 
     void (async () => {
       try {
-        const result = await loadRef.current(services);
+        const result = await sharedLoad(services, key, loadRef.current);
         if (cancelled) return;
-        setSourced(result);
+        remember(services, key, result);
+        setSourcedState({ key, value: result });
         setError(null);
         setLoadedAt(Date.now());
       } catch (failure) {
@@ -106,8 +299,79 @@ function useResource<T>(
     };
   }, [key, attempt, enabled, services]);
 
+  /*
+   * Keeping a live read current.
+   *
+   * This is deliberately not a second source of truth: it runs the same `load` as
+   * the first read, so there is one definition of "what is near the farmer". What it
+   * adds is timing — the answer is replaced in place (no loading state, no blank
+   * list) as soon as the source says something different, and it stands still while
+   * the page is hidden or the phone is offline.
+   *
+   * An answer is applied only if it still belongs to the request on screen: a tick
+   * that was in flight when the radius changed must not paint the old radius's shops
+   * under the new heading — the same rule the first read follows.
+   */
+  useEffect(() => {
+    if (!enabled || !live) return;
+    let stopped = false;
+    let inFlight = false;
+    /* A failing source is not asked again on the next tick: a refused key or a
+       dropped network would otherwise be hammered once a second. Two ticks off is
+       long enough for the connection to come back, short enough not to feel stuck. */
+    let cooldown = 0;
+
+    const revalidate = async () => {
+      if (stopped || inFlight) return;
+      if (cooldown > 0) {
+        cooldown -= 1;
+        return;
+      }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      const asked = keyRef.current;
+      inFlight = true;
+      try {
+        const result = await sharedLoad(services, asked, loadRef.current);
+        if (stopped || keyRef.current !== asked) return;
+        remember(services, asked, result);
+        setSourcedState({ key: asked, value: result });
+        setError(null);
+        setLoadedAt(Date.now());
+      } catch {
+        cooldown = 2;
+        /* A failed background read leaves the last answer alone: a shop the farmer
+           could still walk to is better than an empty screen, and the next tick — or
+           the reconnect — tries again. The first read is what reports a failure. */
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    /* The socket makes a synced shop, branch or listing change instant; the timer
+       above stays as the fallback for everything it cannot hear. */
+    const stopRealtime = onCatalogChange(() => void revalidate());
+    const leaveLive = joinLiveReads(revalidate);
+
+    return () => {
+      stopped = true;
+      stopRealtime();
+      leaveLive();
+    };
+  }, [enabled, live, services]);
+
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
 
+  /*
+   * The answer to the request on screen: this render's, or the one the last screen
+   * with the same request left behind. A cached answer is shown while the same
+   * read is repeated, so reopening a shop is instant instead of a spinner.
+   */
+  const sourced =
+    sourcedState !== null && sourcedState.key === key
+      ? sourcedState.value
+      : remembered<T>(services, key);
   const hasContent = sourced !== null;
   return {
     status: error !== null && !hasContent ? 'error' : hasContent || !inFlight ? 'ready' : 'loading',
@@ -138,6 +402,35 @@ export function useWeather(point: GeoPoint = PROFILE_POINT): Resource<WeatherNow
       conditionText: null,
     },
     (services) => services.weather.current(point),
+  );
+}
+
+/**
+ * The next hours, for the spray window.
+ *
+ * Not a live read: the hour-by-hour forecast does not change within a sentence,
+ * and asking the vendor once a second for it would cost the farmer's battery to
+ * learn nothing. A provider without hours answers an empty reading, and the card
+ * then says less rather than guessing a window.
+ */
+export function useHourlyWeather(
+  point: GeoPoint = PROFILE_POINT,
+  hours = 24,
+): Resource<WeatherHour[]> {
+  return useResource<WeatherHour[]>(
+    `hours:${point.lat.toFixed(3)},${point.lon.toFixed(3)}:${hours}`,
+    EMPTY as unknown as WeatherHour[],
+    (services) =>
+      services.weather.hourly
+        ? services.weather.hourly(point, hours)
+        : Promise.resolve({
+            data: [] as WeatherHour[],
+            sourceLabel: services.weather.name,
+            observedAt: Date.now(),
+            fetchedAt: Date.now(),
+            freshness: 'unavailable' as const,
+            status: 'failing' as const,
+          }),
   );
 }
 
@@ -175,7 +468,10 @@ export function useMarketRates(commodity?: string): Resource<MarketRate[]> {
  * the farmer's profile location — the provider is told where to look, not who is
  * looking — which is what makes the rule structural rather than a promise.
  */
-export function useDealerSearch(query: DealerSearchQuery): Resource<DealerSummary[]> {
+export function useDealerSearch(
+  query: DealerSearchQuery,
+  enabled = true,
+): Resource<DealerSummary[]> {
   const { radiusKm, query: text, tags, origin } = query;
   const key = [
     'dealers',
@@ -195,6 +491,10 @@ export function useDealerSearch(query: DealerSearchQuery): Resource<DealerSummar
         tags,
         origin,
       }),
+    enabled,
+    /* A dealer opening a branch or approving a product is a change the list has to
+       show without the farmer doing anything. */
+    true,
   );
 }
 
@@ -205,7 +505,10 @@ export function useDealerSearch(query: DealerSearchQuery): Resource<DealerSummar
  * a different area is then a different request rather than a cached answer about
  * the old one, which is the mistake the key exists to make impossible.
  */
-export function useProductSearch(query: ProductSearchQuery): Resource<ProductHit[]> {
+export function useProductSearch(
+  query: ProductSearchQuery,
+  enabled = true,
+): Resource<ProductHit[]> {
   const { radiusKm, query: text, origin } = query;
   const key = [
     'product-search',
@@ -218,6 +521,8 @@ export function useProductSearch(query: ProductSearchQuery): Resource<ProductHit
     key,
     EMPTY as unknown as ProductHit[],
     (services) => services.dealer.searchProducts({ radiusKm, query: text, origin }),
+    enabled,
+    true,
   );
 }
 
@@ -236,9 +541,21 @@ export function useDealer(
   dealerId: string,
   origin?: GeoPoint,
 ): Resource<DealerSummary | null> {
-  return useResource<DealerSummary | null>(
+  const services = useServices();
+  const listed = dealerFromLists(services, dealerId);
+  /*
+   * The reach the page asks for, from the shop's own distance where the list already
+   * knows it. A 150 km search for a shop 0.4 km away returns hundreds of rows the
+   * page throws away, and that wait is the one the farmer feels; five kilometres of
+   * margin keeps it honest if the shop's pin has moved since the list was read.
+   */
+  const reach = listed
+    ? Math.min(MAX_RADIUS_KM, Math.max(1, Math.ceil(listed.distanceKm) + 5))
+    : MAX_RADIUS_KM;
+
+  const resource = useResource<DealerSummary | null>(
     `dealer:${dealerId}:${origin ? `${origin.lat.toFixed(3)},${origin.lon.toFixed(3)}` : 'profile'}`,
-    null,
+    listed,
     async (services) => {
       /*
        * The same origin as the list. Asking with no origin at all left the server
@@ -246,13 +563,27 @@ export function useDealer(
        * function raised instead of answering, so every shop opened from a guest's
        * list said it was "not in range".
        */
-      const found = await services.dealer.search({ radiusKm: 100, origin });
+      /* The same reach as the list that opened it. It was hard-coded to 100 km, so a
+         shop found at 106 km opened onto "this shop is not in range" — the list and
+         the page disagreeing about the same record. */
+      const found = await services.dealer.search({ radiusKm: reach, origin });
       return { ...found, data: found.data.find((dealer) => dealer.id === dealerId) ?? null };
     },
     /* An empty id means "no shop in play" — a product page opened without one
        must not spend a request asking the service who it is. */
     dealerId.length > 0,
+    true,
   );
+
+  /*
+   * The list's answer stands in while the fresh one is on the wire — and stays if
+   * the fresh read fails, because a shop the farmer just tapped is better described
+   * by yesterday's row than by an error page.
+   */
+  if (resource.data === null && listed !== null) {
+    return { ...resource, data: listed, status: 'ready' as const };
+  }
+  return resource;
 }
 
 export function useDealerProducts(dealerId: string | null): Resource<DealerProduct[]> {
@@ -261,6 +592,8 @@ export function useDealerProducts(dealerId: string | null): Resource<DealerProdu
     EMPTY as unknown as DealerProduct[],
     (services) => services.dealer.products(dealerId as string),
     dealerId !== null,
+    /* The shelf changes while the farmer is standing in front of it. */
+    true,
   );
 }
 
@@ -288,5 +621,7 @@ export function useStockists(
     key,
     EMPTY as unknown as DealerStockist[],
     (services) => services.dealer.stockists({ canonicalProductId, radiusKm, origin }),
+    true,
+    true,
   );
 }

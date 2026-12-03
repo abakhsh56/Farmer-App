@@ -13,6 +13,8 @@ import { SectionLabel } from '@/components/SectionLabel';
 import { CropCard, NotificationBell } from '@/components/insights/Insights';
 import { useCredit } from '@/credit/CreditProvider';
 import { shopsHoldingCredit } from '@/credit/store';
+import { summariseShopCredit } from '@/shop/creditSummary';
+import { useShopApi } from '@/shop/ShopApiProvider';
 import { useLocale } from '@/i18n/LocaleProvider';
 import {
   formatMoney,
@@ -24,8 +26,9 @@ import { initialsOf } from '@/lib/initials';
 import { useCommunity } from '@/community/CommunityProvider';
 import { ME, PLACES, type TopicId } from '@/data/community';
 import { useInsights } from '@/insights/InsightProvider';
-import { useWeather } from '@/services/hooks';
+import { useForecast, useHourlyWeather, useWeather } from '@/services/hooks';
 import { isWeatherStale, isWeatherUsable } from '@/services/types';
+import { buildAdvisories } from '@/intel/advisory';
 import { useSession } from '@/session/SessionProvider';
 import { useSpeech } from '@/speech/SpeechProvider';
 import { LOCALE_REGISTRY } from '@/i18n/locales';
@@ -62,15 +65,23 @@ export function HomeScreen({
   onOpenLocationSearch,
   onOpenCommunity,
   onOpenWeather,
+  onOpenChat,
+  onChooseDealer,
 }: {
   onScan: () => void;
   onOpenProfile: () => void;
   onOpenLocationSearch: () => void;
   onOpenCommunity: () => void;
   onOpenWeather: () => void;
+  /** Opens a conversation — the way into a credit offer the shop has made. */
+  onOpenChat: (shopId: string) => void;
+  /** Starts a purchase by choosing the shop it is for. */
+  onChooseDealer: () => void;
 }) {
   const { t, locale, tIn } = useLocale();
   const credit = useCredit();
+  /* The farmer's credit at his shops, which is where a request actually goes. */
+  const shopApi = useShopApi();
   const { account, requestIdentity } = useSession();
   /*
    * The header says the farmer's own name once there is one, and says plainly
@@ -95,6 +106,17 @@ export function HomeScreen({
    */
   const location = useLocation();
   const weather = useWeather(location.activePoint);
+  const hourly = useHourlyWeather(location.activePoint);
+  const forecast = useForecast(location.activePoint, 1);
+  /* Read here rather than further down: the advisory needs the crop's stage, and
+     the spoken advice needs the advisory. One order, no second fetch. */
+  const insights = useInsights();
+  const crop = insights.primary;
+  /* The newest active pest report for the farmer's main crop. The advisory engine
+     ranks it; it never invents one. */
+  const pestAlert = crop
+    ? insights.forCrop(crop.id).find((entry) => entry.kind === 'pest')
+    : undefined;
   const reading = weather.sourced;
   const weatherUsable = reading !== null && isWeatherUsable(reading);
   /*
@@ -116,6 +138,25 @@ export function HomeScreen({
    * spoken from the same values the card prints, so what is heard and what is
    * seen cannot be two different mornings.
    */
+  /*
+   * The two lines are computed here, once, from the same reading the card shows.
+   * No item is produced from a paused or missing reading; the crop-stage and the
+   * neutral summary are the only things that survive without weather.
+   */
+  const advisoryItems = buildAdvisories({
+    now,
+    current: reading && weatherUsable ? reading.data : null,
+    hours: hourly.data,
+    days: forecast.data,
+    source: reading?.sourceLabel ?? hourly.sourced?.sourceLabel ?? forecast.sourced?.sourceLabel ?? '',
+    observedAt: reading?.observedAt ?? hourly.sourced?.observedAt ?? now,
+    weatherPaused: !weatherUsable || readingStale,
+    ...(crop ? { crop: { label: t(crop.nameKey), stage: t(crop.stageKey) } } : {}),
+    ...(pestAlert
+      ? { pest: { source: t(pestAlert.sourceKey), observedAt: pestAlert.createdAt } }
+      : {}),
+  });
+
   const speech = useSpeech();
   const speechTag = LOCALE_REGISTRY.ur.tag;
   const listening = speech.speaking === 'weather';
@@ -137,8 +178,10 @@ export function HomeScreen({
             : reading.data.windKph > 0
               ? tIn('ur', 'weather.windValue', { speed: Math.round(reading.data.windKph) })
               : tIn('ur', 'weather.wind'),
-          tIn('ur', 'weather.spray'),
-          tIn('ur', 'weather.rain'),
+          ...advisoryItems.map(
+            (advisory) =>
+              `${tIn('ur', advisory.titleKey, advisory.values)}. ${tIn('ur', advisory.bodyKey, advisory.values)}`,
+          ),
         ]
           .filter((part): part is string => Boolean(part))
           .join('. ')
@@ -175,9 +218,7 @@ export function HomeScreen({
    * a handful at most. Every row carries where it came from and how old it is —
    * an alert with no provenance is a rumour with a nice font.
    */
-  const insights = useInsights();
   const community = useCommunity();
-  const crop = insights.primary;
   const cropTopic = crop ? (crop.nameKey.replace('crop.', '') as TopicId) : null;
 
   const adviceRows = crop
@@ -321,6 +362,21 @@ export function HomeScreen({
   const shops = shopsHoldingCredit(credit.data);
   const waiting = credit.awaiting[0];
 
+  /*
+   * The shop network's half of the balance.
+   *
+   * This card used to read only the credit book this phone writes, while the app's
+   * credit is asked for in the conversation and recorded by the shop — so a farmer
+   * with an agreed ₹5,00,000 at his counter saw ₹0 here and "No credit taken yet".
+   * The two sources are summed rather than one replacing the other: the local book
+   * holds requests made through the credit screen, and the shop holds the ones made
+   * in chat, and neither is a copy of the other.
+   */
+  const shopCredit = summariseShopCredit(shopApi.threads);
+  const shopWaiting = shopCredit.waiting[0];
+  const totalOutstanding = outstanding + shopCredit.outstanding;
+  const creditShops = shops.length + shopCredit.creditors.length;
+
   return (
     <div className="flex flex-col gap-3 px-4 pt-4 pb-4">
       <header className="flex items-center gap-2.5">
@@ -348,13 +404,17 @@ export function HomeScreen({
           */}
           <button
             type="button"
-            aria-label={`${t('location.title')}: ${location.placeLabel || t('location.none')}`}
+            aria-label={`${t('location.title')}: ${
+              location.placeLabel ||
+              (location.status === 'restoring' ? t('location.restoring') : t('location.none'))
+            }`}
             onClick={onOpenLocationSearch}
             className="mt-0.5 flex max-w-full items-center gap-1 text-label text-muted-foreground"
           >
             <MapPin className="size-3.5 shrink-0" aria-hidden />
             <span className="truncate">
-              {location.placeLabel || t('location.none')}
+              {location.placeLabel ||
+                (location.status === 'restoring' ? t('location.restoring') : t('location.none'))}
             </span>
             {location.isTemporary ? (
               <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-caption">
@@ -407,18 +467,35 @@ export function HomeScreen({
               }
               className="flex items-center gap-1.5 rounded-full bg-white/12 px-3 py-1.5 text-label text-white"
             >
-              <Volume2 className="size-4" aria-hidden />
-              {preparingVoice
-                ? t('weather.preparing')
-                : listening
-                  ? t('weather.stopListening')
-                  : t('weather.listen')}
+              <Volume2
+                className={`size-4 ${preparingVoice ? 'motion-safe:animate-pulse' : ''}`}
+                aria-hidden
+              />
+              {listening ? t('weather.stopListening') : t('weather.listen')}
             </button>
           ) : null}
         </div>
 
+        {/*
+          The card's own shape while the reading is on its way.
+
+          A line of grey text on a dark card read as "there is no weather" — the
+          one screen a farmer opens first looked empty every morning. These blocks
+          hold the temperature's place instead, so the card fills in rather than
+          starting blank.
+        */}
         {weather.status === 'loading' ? (
-          <p className="mt-3 text-body-sm text-white/70">{t('weather.loading')}</p>
+          <div role="status" aria-live="polite" className="mt-3 flex items-center gap-3">
+            <span
+              aria-hidden
+              className="size-9 shrink-0 animate-pulse rounded-full bg-white/20"
+            />
+            <span aria-hidden className="flex flex-col gap-2">
+              <span className="block h-8 w-20 animate-pulse rounded-md bg-white/20" />
+              <span className="block h-3 w-36 animate-pulse rounded-full bg-white/15" />
+            </span>
+            <span className="sr-only">{t('weather.loading')}</span>
+          </div>
         ) : null}
 
         {reading !== null && reading.data.tempC !== null ? (
@@ -475,8 +552,21 @@ export function HomeScreen({
               Urdu rather than to English (`resolveMessage`), which is the right
               order for a farmer in Punjab or Sindh.
             */}
-            <p className="text-lead">{t('weather.spray')}</p>
-            <p className="mt-1 text-body-sm leading-relaxed text-white/75">{t('weather.rain')}</p>
+            {advisoryItems.map((advisory, index) => (
+              <div key={advisory.id} className={index === 0 ? '' : 'mt-2.5'}>
+                <p className="text-lead leading-snug">{t(advisory.titleKey, advisory.values)}</p>
+                <p className="mt-0.5 text-body-sm leading-relaxed text-white/75">
+                  {t(advisory.bodyKey, advisory.values)}
+                </p>
+                {/* Evidence, on every item: which source, and how old. */}
+                <p className="mt-1 text-caption text-white/60">
+                  {t('advisory.source', {
+                    source: advisory.source || t('source.weather'),
+                    age: formatRelativeTime(advisory.observedAt, now, t),
+                  })}
+                </p>
+              </div>
+            ))}
           </div>
         ) : (
           /*
@@ -565,11 +655,11 @@ export function HomeScreen({
           <SectionLabel>{t('credit.title')}</SectionLabel>
 
           <p className="mt-2 font-serif text-figure lining-nums tabular-nums">
-            {formatMoney(outstanding, locale, t)}
+            {formatMoney(totalOutstanding, locale, t)}
           </p>
           <p className="mt-1 text-label text-muted-foreground">
-            {shops.length > 0
-              ? t('credit.home.shops', { count: shops.length })
+            {creditShops > 0
+              ? t('credit.home.shops', { count: creditShops })
               : t('credit.home.none')}
           </p>
 
@@ -602,6 +692,26 @@ export function HomeScreen({
               </span>
               <ChevronRight className="size-4 shrink-0 text-amber-700 rtl:rotate-180 dark:text-amber-100" aria-hidden />
             </button>
+          ) : shopWaiting ? (
+            /*
+              An offer the shop has put on the table. Its answer is in the
+              conversation it was made in — accepting it there is the consent — so
+              this row opens that conversation rather than a screen with no such
+              request in it.
+            */
+            <button
+              type="button"
+              onClick={() => onOpenChat(shopWaiting.shopId)}
+              className="mt-3 flex w-full items-center gap-2 rounded-md bg-amber-50 px-3 py-2.5 text-start dark:bg-amber-500/20"
+            >
+              <AlertTriangle className="size-4 shrink-0 text-amber-700 dark:text-amber-100" aria-hidden />
+              <span className="flex-1 text-label leading-snug text-amber-900 dark:text-amber-100">
+                {t('credit.home.shopAnswer', {
+                  amount: formatMoney(shopWaiting.amount, locale, t),
+                })}
+              </span>
+              <ChevronRight className="size-4 shrink-0 text-amber-700 rtl:rotate-180 dark:text-amber-100" aria-hidden />
+            </button>
           ) : null}
 
           {/*
@@ -614,7 +724,7 @@ export function HomeScreen({
            */}
           <button
             type="button"
-            onClick={() => credit.open()}
+            onClick={onChooseDealer}
             className="mt-3 flex w-full items-center justify-between gap-2 text-start"
           >
             <span className="text-label text-brand">{t('credit.entry')}</span>
@@ -628,7 +738,7 @@ export function HomeScreen({
         */
         <button
           type="button"
-          onClick={() => requestIdentity(() => credit.open(), 'session.why.creditBook')}
+          onClick={() => requestIdentity(onChooseDealer, 'session.why.creditBook')}
           className="flex w-full items-center gap-3 rounded-lg border border-border bg-card p-4 text-start"
         >
           <span className="grid size-10 shrink-0 place-items-center rounded-full bg-muted">

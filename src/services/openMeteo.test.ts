@@ -5,6 +5,7 @@ import {
   DevelopmentWeatherProvider,
 } from './providers/develop';
 import { OpenMeteoWeatherProvider } from './providers/openMeteo';
+import { ChainedWeatherProvider } from './providers/weatherChain';
 import { isWeatherStale, isWeatherUsable, type GeoPoint } from './types';
 
 /**
@@ -217,6 +218,59 @@ describe('Open-Meteo provider', () => {
     expect(reading.error).toMatch(/ENOTFOUND/);
   });
 
+  /*
+   * A stalled connection, not a refused one.
+   *
+   * The failure that reached the phone was a card that never left its loading
+   * skeleton: the request was neither answered nor rejected, so `fetch` — which has
+   * no timeout of its own — simply waited. These two tests pin the deadline and the
+   * abort that goes with it, using a transport that deliberately never settles.
+   */
+  it('gives up on a request that never answers, instead of loading for ever', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(() => new Promise(() => {})) as unknown as typeof fetch;
+      const provider = new OpenMeteoWeatherProvider(fetchImpl, undefined, () => AT_1200Z);
+
+      const pending = provider.current(PROFILE);
+      await vi.advanceTimersByTimeAsync(8_000);
+      const reading = await pending;
+
+      expect(reading.status).toBe('failing');
+      expect(reading.freshness).toBe('unavailable');
+      expect(reading.error).toMatch(/did not answer within 8 seconds/);
+      // A timeout is not a measurement: no zeros dressed up as the weather.
+      expect(reading.data.tempC).toBeNull();
+      expect(isWeatherUsable(reading)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts the request itself when the deadline passes', async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
+        if (init?.signal) signals.push(init.signal);
+        return new Promise(() => {});
+      }) as unknown as typeof fetch;
+      const provider = new OpenMeteoWeatherProvider(fetchImpl, undefined, () => AT_1200Z);
+
+      const pending = provider.current(PROFILE);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(8_000);
+      await pending;
+
+      // The bytes stop too, so the radio is not left fetching a reply nobody reads.
+      expect(signals[0]?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('maps the daily forecast and clamps how far ahead it will ask', async () => {
     const seen: string[] = [];
     const fetchImpl = (async (url: string) => {
@@ -265,6 +319,18 @@ describe('Open-Meteo provider', () => {
     expect(
       createServices({ ...base, weather: { provider: 'development' } }).weather,
     ).toBeInstanceOf(DevelopmentWeatherProvider);
+
+    /*
+     * The regression guard for the failure that kept coming back. A build with a
+     * backend used to ask the stored `weather_readings` table *alone*, so an
+     * ingest that had not run for the farmer's cell, or its never-deployed
+     * forecast feed, read on the phone as "weather is not available" forever.
+     * The table must always be asked together with Open-Meteo.
+     */
+    const chained = createServices({ ...base, weather: { provider: 'supabase' } }).weather;
+    expect(chained).toBeInstanceOf(ChainedWeatherProvider);
+    expect(chained.name).toContain('Supabase normalised weather');
+    expect(chained.name).toContain('Open-Meteo');
   });
 });
 

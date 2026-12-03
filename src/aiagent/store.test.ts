@@ -48,16 +48,16 @@ describe('daily AI credits', () => {
 
   it('refuses a scan it cannot fully pay for, and charges nothing', () => {
     let state = createState(NOON);
-    /* Spend down to 3 credits: affordable for a question, not for a scan. */
-    for (let i = 0; i < DAILY_CREDIT_ALLOWANCE - 3; i += 1) {
+    /* Twenty questions use the whole pot; nothing is left for a scan. */
+    for (let i = 0; i < Math.floor(DAILY_CREDIT_ALLOWANCE / CHAT_COST); i += 1) {
       state = spend(state, 'chat', NOON + i).data;
     }
-    expect(remaining(state, NOON)).toBe(3);
+    expect(remaining(state, NOON)).toBe(0);
 
     const refused = spend(state, 'scan', NOON + 1000);
     expect(refused.ok).toBe(false);
-    expect(refused.error).toBe('agent.credits.tooFew');
-    expect(remaining(refused.data, NOON)).toBe(3);
+    expect(refused.error).toBe('agent.credits.exhausted');
+    expect(remaining(refused.data, NOON)).toBe(0);
     expect(refused.data.used).toBe(state.used);
   });
 
@@ -80,14 +80,14 @@ describe('daily AI credits', () => {
       charged += 1;
       state = result.data;
     }
-    expect(charged).toBe(DAILY_CREDIT_ALLOWANCE);
+    expect(charged).toBe(Math.floor(DAILY_CREDIT_ALLOWANCE / CHAT_COST));
     expect(state.used).toBe(DAILY_CREDIT_ALLOWANCE);
   });
 
   it('returns the full allowance on the farmer’s next local day', () => {
     let state = createState(NOON);
-    for (let i = 0; i < 40; i += 1) state = spend(state, 'chat', NOON + i).data;
-    expect(remaining(state, NOON)).toBe(60);
+    for (let i = 0; i < 4; i += 1) state = spend(state, 'chat', NOON + i).data;
+    expect(remaining(state, NOON)).toBe(DAILY_CREDIT_ALLOWANCE - 4 * CHAT_COST);
     expect(remaining(state, NEXT_NOON)).toBe(DAILY_CREDIT_ALLOWANCE);
   });
 

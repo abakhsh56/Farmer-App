@@ -28,8 +28,15 @@ import type { MessageKey } from '@/i18n/catalog';
 /** The approved allowance. One number, quoted by the screen and the store. */
 export const DAILY_CREDIT_ALLOWANCE = 100;
 
-/** What one conversational turn costs, whatever it was asked. */
-export const CHAT_COST = 1;
+/**
+ * What one conversational turn costs.
+ *
+ * Five credits, so the shared hundred-credit pot is exactly twenty questions a
+ * day for a farmer who only types or speaks — the approved limit. The pot is
+ * still shared with photo diagnoses, so asking twenty questions *and* sending
+ * photos is not possible, which is the intended meaning of "one pot".
+ */
+export const CHAT_COST = 5;
 
 /** What one image sent for diagnosis costs. Vision is the expensive call. */
 export const SCAN_COST = 5;

@@ -1,4 +1,5 @@
-import { BellRing, Camera, ChevronRight, Sprout, TriangleAlert, X } from 'lucide-react';
+import { BellRing, Camera, ChevronRight, List, Sprout, TriangleAlert } from 'lucide-react';
+import { requestNotificationScreen } from '@/lib/notificationScreen';
 import { Button } from '@/components/ui/button';
 import {
   Sheet,
@@ -370,6 +371,21 @@ export function InsightSheets() {
           <SheetHeader>
             <SheetTitle>{t('notification.title')}</SheetTitle>
           </SheetHeader>
+          {/* The heading is the door to the whole record: this sheet is a glance,
+              the screen behind it is everything, grouped by day. */}
+          <div className="px-4 pt-0">
+            <button
+              type="button"
+              onClick={() => {
+                insights.closeNotifications();
+                requestNotificationScreen();
+              }}
+              className="inline-flex items-center gap-1.5 py-1 text-caption font-medium text-brand"
+            >
+              <List className="size-3.5" aria-hidden />
+              {t('notifications.openAll')}
+            </button>
+          </div>
           {account && insights.unreadAlerts > 0 ? (
             <div className="px-4 pt-0">
               <button
@@ -401,7 +417,6 @@ export function InsightSheets() {
                 key={alert.notificationId}
                 alert={alert}
                 onRead={insights.readAlert}
-                onDismiss={insights.dismissAlert}
               />
             ))}
 
@@ -504,11 +519,9 @@ const ALERT_TRUST_KEYS = {
 function AlertInboxRow({
   alert,
   onRead,
-  onDismiss,
 }: {
   alert: AlertRow;
   onRead: (notificationId: string) => Promise<boolean>;
-  onDismiss: (notificationId: string) => Promise<boolean>;
 }) {
   const { t, locale } = useLocale();
   const localized = locale === 'ur';
@@ -521,6 +534,8 @@ function AlertInboxRow({
 
   return (
     <div className="flex items-start gap-2 rounded-md border border-border bg-card p-3.5">
+      {/* Opening it reads it. A notification is never removed: the record is the
+          point, and a farmer who has read something has not thrown it away. */}
       <button
         type="button"
         onClick={() => void onRead(alert.notificationId)}
@@ -553,14 +568,6 @@ function AlertInboxRow({
         {!alert.isRead ? (
           <span aria-hidden className="mt-2 size-2 shrink-0 rounded-full bg-brand" />
         ) : null}
-      </button>
-      <button
-        type="button"
-        aria-label={t('alerts.dismiss')}
-        onClick={() => void onDismiss(alert.notificationId)}
-        className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground"
-      >
-        <X className="size-4" aria-hidden />
       </button>
     </div>
   );

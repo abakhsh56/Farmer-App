@@ -7,6 +7,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { serviceConfig } from '@/services/config';
+import { ensureParty } from '@/services/party';
 import { getSupabaseClient, toE164, type SupabaseLike } from '@/services/supabaseClient';
 import { useSession } from './SessionProvider';
 import { isEmail, isPhone } from './store';
@@ -14,12 +15,21 @@ import { isEmail, isPhone } from './store';
 /**
  * The way into the app: who you are, prove it, then finish the account.
  *
- * Four steps, in the order the reference lays them out:
+ * Four steps, but a returning farmer only sees two of them:
  *
  *   · contact — one field for a mobile number or an email address
- *   · otp     — six digits, a resend countdown, and a way to correct the contact
- *   · create  — a name and a password, for a contact the server has not seen
- *   · password — the password for a contact it has
+ *   · password — the password for a contact the server already knows: no code
+ *   · otp     — six digits, a resend countdown, and a way to correct the contact,
+ *               asked only for a contact the server has never seen
+ *   · newPassword — the password that account will sign in with next time
+ *
+ * The code used to be asked for on every single sign-in, so a farmer who had been
+ * using the app for months proved the same number again each time they opened it.
+ * Which path follows the contact field is now decided by one read-only server
+ * question — `user_exists_by_contact` — asked once: a known contact goes straight
+ * to its password, a new one proves the number and then chooses a password. Both
+ * end in a real session, which is what keeps a signed-in farmer signed in across
+ * restarts without asking for anything again.
  *
  * Verification used to be skipped entirely: whether the contact existed decided
  * the next screen, and no proof was ever asked for. That made "sign in" a claim
@@ -49,13 +59,13 @@ import { isEmail, isPhone } from './store';
  * nothing to ask, so the answer is "new" and the account is kept on the phone.
  */
 
-type Step = 'contact' | 'otp' | 'password' | 'newPassword' | 'create';
+type Step = 'contact' | 'otp' | 'password' | 'newPassword';
 
 /**
  * Why the code is being asked for.
  *
- * `signin` is the ordinary path: prove the number, then say the password. `reset`
- * is the way out of the password screen — and it exists because that screen can be
+ * `signin` is the new-account path: prove the number, then choose a password.
+ * `reset` is the way out of the password screen — and it exists because that screen can be
  * a dead end. An account made by phone verification (which is every account this
  * project actually has) carries **no password at all**, so "enter your password"
  * is a question with no correct answer, and the only honest reply the app can give
@@ -165,12 +175,17 @@ export function CredentialSheet() {
   };
 
   /**
-   * The contact is checked for shape here, not for existence.
+   * Asks the server whether this contact has an account, then picks the path.
    *
-   * Existence is asked after the code, because asking it first would let the
-   * sheet reveal which numbers have accounts without proving anything.
+   * A known contact goes to its password: a farmer who has signed in before is not
+   * asked for a code again. A new one gets a code, and the password step after it.
+   * The lookup answers one boolean for the contact the farmer just typed and lists
+   * nothing (see `user_exists_by_contact`), so it cannot be used to browse accounts.
+   *
+   * With no backend there is nothing to ask and nothing to send a code with, so the
+   * sheet keeps its demo behaviour: the placeholder code, then a password.
    */
-  const continueFromContact = () => {
+  const continueFromContact = async () => {
     const problem = validate();
     if (problem) {
       setError(problem);
@@ -178,10 +193,31 @@ export function CredentialSheet() {
     }
     setError(null);
     setDetail(null);
-    setPurpose('signin');
     setCode(emptyCode());
     setSecondsLeft(RESEND_SECONDS);
-    setStep('otp');
+
+    setBusy(true);
+    try {
+      const client = await getSupabaseClient(serviceConfig.supabase);
+      if (!client) {
+        setPurpose('signin');
+        setStep('otp');
+        return;
+      }
+
+      if (await contactExists(client, contact)) {
+        setStep('password');
+        return;
+      }
+
+      setPurpose('signin');
+      setStep('otp');
+      await requestCode(client, contact, channel, 'signin');
+    } catch {
+      setError('credential.backendError');
+    } finally {
+      setBusy(false);
+    }
   };
 
   /**
@@ -208,17 +244,7 @@ export function CredentialSheet() {
     try {
       const client = await getSupabaseClient(serviceConfig.supabase);
       if (!client) return;
-      if (channel === 'email') {
-        await client.auth.signInWithOtp({
-          email: contact.trim().toLowerCase(),
-          options: { shouldCreateUser: false },
-        });
-      } else {
-        await client.auth.signInWithOtp({
-          phone: toE164(contact),
-          options: { shouldCreateUser: false },
-        });
-      }
+      await requestCode(client, contact, channel, 'reset');
     } catch {
       /* A send that fails is not hidden: the code step's own check says what to do
          next, and the demo build accepts its fixed code without a delivery. */
@@ -271,20 +297,20 @@ export function CredentialSheet() {
   };
 
   /**
-   * The code, then the one question only the server can answer.
+   * The code, exchanged for a session.
    *
-   * This is the function to replace when a real OTP provider is connected: the
-   * placeholder check and the countdown remain the UI's, and the existence check
-   * already happens after verification.
+   * Both paths end in the same place — a real session, then a password — because
+   * verifying the code is what creates the account and what proves the number a
+   * reset is about to change. `updateUser` acts on whoever is signed in, so a
+   * password can only ever land on the account that just proved this contact.
+   *
+   * The placeholder code is consulted only in a build with no backend, where there
+   * is nothing to exchange it with and nothing that could issue a session.
    */
   const submitCode = useCallback(async () => {
     const entered = code.join('');
     if (entered.length < CODE_LENGTH) {
       setError('credential.otpIncomplete');
-      return;
-    }
-    if (entered !== PLACEHOLDER_CODE) {
-      setError('credential.otpWrong');
       return;
     }
 
@@ -293,46 +319,33 @@ export function CredentialSheet() {
     setDetail(null);
     try {
       const client = await getSupabaseClient(serviceConfig.supabase);
-
-      /*
-       * Resetting a password needs a session, not merely a correct-looking code:
-       * `updateUser` acts on whoever is signed in. So the code is exchanged with the
-       * server here (`verifyOtp`), which is also what makes the fixed demo code a
-       * real credential rather than a screen that accepts anything.
-       */
-      if (purpose === 'reset') {
-        if (!client) {
-          setStep('newPassword');
-          return;
-        }
-        const { data, error: refusal } = await client.auth.verifyOtp({
-          ...(channel === 'email'
-            ? { email: contact.trim().toLowerCase(), type: 'email' as const }
-            : { phone: toE164(contact), type: 'sms' as const }),
-          token: entered,
-        });
-        if (refusal || !data.session) {
+      if (!client) {
+        if (entered !== PLACEHOLDER_CODE) {
           setError('credential.otpWrong');
-          setDetail(refusal?.message ?? null);
           return;
         }
         setStep('newPassword');
         return;
       }
 
-      /* No backend: nothing knows whether the contact exists, so it is new. */
-      if (!client) {
-        setStep('create');
+      const { data, error: refusal } = await client.auth.verifyOtp({
+        ...(channel === 'email'
+          ? { email: contact.trim().toLowerCase(), type: 'email' as const }
+          : { phone: toE164(contact), type: 'sms' as const }),
+        token: entered,
+      });
+      if (refusal || !data.session) {
+        setError('credential.otpWrong');
+        setDetail(refusal?.message ?? null);
         return;
       }
-      const exists = await contactExists(client, contact);
-      setStep(exists ? 'password' : 'create');
+      setStep('newPassword');
     } catch {
       setError('credential.backendError');
     } finally {
       setBusy(false);
     }
-  }, [channel, code, contact, purpose]);
+  }, [channel, code, contact]);
 
   const continueWithPassword = useCallback(async () => {
     if (password === '') {
@@ -410,63 +423,6 @@ export function CredentialSheet() {
     }
   }, [password]);
 
-  const continueWithNewAccount = useCallback(async () => {
-    if (name.trim() === '') {
-      setError('credential.emptyName');
-      return;
-    }
-    if (password.length < MIN_PASSWORD) {
-      setError('credential.weakPassword');
-      return;
-    }
-
-    setBusy(true);
-    setError(null);
-    try {
-      const client = await getSupabaseClient(serviceConfig.supabase);
-      if (!client) {
-        finish(null);
-        return;
-      }
-
-      const credential = credentialFor(channel, contact);
-      /*
-       * The account is created with the password the farmer just chose and then
-       * signed in with it, in that order: a sign-up that the project requires to
-       * be confirmed would otherwise leave them on a sheet with a session that
-       * does not exist.
-       */
-      const created = await client.auth.signUp({ ...credential, password });
-      if (created.error && !isAlreadyRegistered(created.error.message)) {
-        setError(
-          channel === 'phone' ? 'credential.phoneSignupNotSupported' : 'credential.createFailed',
-        );
-        setDetail(created.error.message);
-        return;
-      }
-
-      const { data, error: refusal } = await client.auth.signInWithPassword({
-        ...credential,
-        password,
-      });
-      if (refusal || !data.session) {
-        setError(
-          refusal && isUnconfirmed(refusal.message)
-            ? 'credential.confirmRequired'
-            : 'credential.createFailed',
-        );
-        setDetail(refusal?.message ?? null);
-        return;
-      }
-
-      finish(await ensureParty(client));
-    } catch {
-      setError('credential.backendError');
-    } finally {
-      setBusy(false);
-    }
-  }, [channel, contact, name, password]);
-
   /**
    * The account, once the server has issued a session.
    *
@@ -488,9 +444,7 @@ export function CredentialSheet() {
       ? t('credential.otpTitle')
       : step === 'newPassword'
         ? t('credential.newPasswordTitle')
-        : step === 'create'
-          ? t('session.title')
-          : t('credential.signIn');
+        : t('credential.signIn');
 
   return (
     <Sheet
@@ -533,7 +487,7 @@ export function CredentialSheet() {
                 value={contact}
                 onChange={(event) => onContactChange(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter') continueFromContact();
+                  if (event.key === 'Enter') void continueFromContact();
                 }}
                 placeholder={t('credential.contactPlaceholder')}
                 className="mt-2 h-12 rounded-xl px-4"
@@ -652,8 +606,27 @@ export function CredentialSheet() {
           ) : null}
 
           {step === 'newPassword' ? (
-            <div>
-              <Label htmlFor="credential-new-password" className="text-label text-muted-foreground">
+            <div className="flex flex-col gap-4">
+              {/* A new account gets the name its shops will see; a reset does not
+                  ask again, because the account already has one. */}
+              {purpose === 'signin' ? (
+                <div>
+                  <Label htmlFor="credential-name" className="text-label text-muted-foreground">
+                    {t('credential.nameLabel')}
+                  </Label>
+                  <Input
+                    id="credential-name"
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder={t('credential.namePlaceholder')}
+                    autoComplete="name"
+                    className="mt-2 h-12 rounded-xl px-4"
+                    readOnly={busy}
+                  />
+                </div>
+              ) : null}
+              <div>
+                <Label htmlFor="credential-new-password" className="text-label text-muted-foreground">
                 {t('credential.createPasswordLabel')}
               </Label>
               <Input
@@ -674,57 +647,8 @@ export function CredentialSheet() {
                 aria-describedby={error ? ERROR_ID : undefined}
                 readOnly={busy}
               />
+              </div>
             </div>
-          ) : null}
-
-          {step === 'create' ? (
-            <>
-              <div>
-                <Label htmlFor="credential-name" className="text-label text-muted-foreground">
-                  {t('credential.nameLabel')}
-                </Label>
-                <Input
-                  id="credential-name"
-                  value={name}
-                  onChange={(event) => {
-                    setName(event.target.value);
-                    if (error) setError(null);
-                  }}
-                  placeholder={t('credential.namePlaceholder')}
-                  autoComplete="name"
-                  className="mt-2 h-12 rounded-xl px-4"
-                  aria-invalid={fieldOf(error) === 'name'}
-                  aria-describedby={error ? ERROR_ID : undefined}
-                  readOnly={busy}
-                />
-              </div>
-              <div>
-                <Label
-                  htmlFor="credential-new-password"
-                  className="text-label text-muted-foreground"
-                >
-                  {t('credential.createPasswordLabel')}
-                </Label>
-                <Input
-                  id="credential-new-password"
-                  type="password"
-                  autoComplete="new-password"
-                  value={password}
-                  onChange={(event) => {
-                    setPassword(event.target.value);
-                    if (error) setError(null);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') void continueWithNewAccount();
-                  }}
-                  placeholder={t('credential.createPasswordPlaceholder')}
-                  className="mt-2 h-12 rounded-xl px-4"
-                  aria-invalid={fieldOf(error) === 'password'}
-                  aria-describedby={error ? ERROR_ID : undefined}
-                  readOnly={busy}
-                />
-              </div>
-            </>
           ) : null}
 
           {error ? (
@@ -747,8 +671,12 @@ export function CredentialSheet() {
           ) : null}
 
           {step === 'contact' ? (
-            <Button className="mt-4 h-12 rounded-full" onClick={continueFromContact}>
-              {t('credential.continue')}
+            <Button
+              className="mt-4 h-12 rounded-full"
+              onClick={() => void continueFromContact()}
+              disabled={busy}
+            >
+              {busy ? t('credential.checking') : t('credential.continue')}
             </Button>
           ) : null}
 
@@ -792,16 +720,6 @@ export function CredentialSheet() {
               disabled={busy}
             >
               {busy ? t('credential.savingPassword') : t('credential.savePassword')}
-            </Button>
-          ) : null}
-
-          {step === 'create' ? (
-            <Button
-              className="mt-4 h-12 rounded-full"
-              onClick={() => void continueWithNewAccount()}
-              disabled={busy}
-            >
-              {busy ? t('credential.creating') : t('credential.create')}
             </Button>
           ) : null}
         </div>
@@ -877,12 +795,33 @@ function credentialFor(
 }
 
 /**
+ * Asks the provider for a code.
+ *
+ * `signin` is a contact the sheet is about to make an account for, so the provider
+ * may create one; `reset` never does, because a digit mistyped into the reset flow
+ * must not invent an account for a stranger's number.
+ */
+async function requestCode(
+  client: SupabaseLike,
+  contact: string,
+  channel: 'phone' | 'email',
+  purpose: CodePurpose,
+): Promise<void> {
+  const options = { shouldCreateUser: purpose === 'signin' };
+  if (channel === 'email') {
+    await client.auth.signInWithOtp({ email: contact.trim().toLowerCase(), options });
+  } else {
+    await client.auth.signInWithOtp({ phone: toE164(contact), options });
+  }
+}
+
+/**
  * Whether the server already holds an account for this contact.
  *
  * The function is a security definer in the database because `auth.users` is not
  * readable by a client; the answer comes back as one boolean, and a boolean is all
- * this needs. It is asked only after the code, so the sheet cannot be used to
- * enumerate accounts without receiving a code.
+ * this needs. It is what decides whether a returning farmer is shown a password or
+ * a code, so the sheet asks it once, before either step.
  */
 async function contactExists(client: SupabaseLike, contact: string): Promise<boolean> {
   const value = isEmail(contact) ? contact.trim().toLowerCase() : contact.replace(/[^0-9]/g, '');
@@ -897,32 +836,6 @@ async function contactExists(client: SupabaseLike, contact: string): Promise<boo
   return false;
 }
 
-/**
- * The party id for the session just established.
- *
- * `ensure_party()` is idempotent, and a session without a party id is a real state
- * the app can show rather than a failure to hide — so this returns null instead of
- * throwing when the backend does not answer.
- */
-async function ensureParty(client: SupabaseLike): Promise<string | null> {
-  try {
-    const { data, error } = await client.rpc('ensure_party');
-    if (error) return null;
-    return typeof data === 'string' ? data : null;
-  } catch {
-    return null;
-  }
-}
-
 function isWrongCredentials(message: string): boolean {
   return /invalid|wrong|bad|incorrect|credentials|not match/i.test(message);
-}
-
-function isAlreadyRegistered(message: string): boolean {
-  return /already|registered|exists/i.test(message);
-}
-
-/** A sign-up the project will not let through until the contact is confirmed. */
-function isUnconfirmed(message: string): boolean {
-  return /not confirmed|confirm/i.test(message);
 }

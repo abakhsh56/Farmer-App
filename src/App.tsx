@@ -1,5 +1,8 @@
-import { lazy, Suspense, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { AppTabBar, type TabKey } from '@/components/AppTabBar';
+import { ImagePreviewProvider } from '@/components/ImageViewer';
+import { onNotificationScreen } from '@/lib/notificationScreen';
 import { Toaster } from '@/components/ui/sonner';
 import { ChatProvider, useChat } from '@/chat/ChatProvider';
 import { CommunityProvider } from '@/community/CommunityProvider';
@@ -30,9 +33,17 @@ import { AssistantScreen } from '@/screens/AssistantScreen';
 import { ScanScreen } from '@/screens/ScanScreen';
 import { DealerDetailScreen } from '@/screens/DealerDetailScreen';
 import { ProductDetailScreen } from '@/screens/ProductDetailScreen';
+import { BuyProductScreen, type BuyProductTarget } from '@/screens/BuyProductScreen';
+import { CreditScoreScreen } from '@/screens/CreditScoreScreen';
+import { OrdersScreen } from '@/screens/OrdersScreen';
+import { ChooseDealerScreen } from '@/screens/ChooseDealerScreen';
 import { WeatherScreen } from '@/screens/WeatherScreen';
+import { NotificationsScreen } from '@/screens/NotificationsScreen';
+import { AppUpdateNotice } from '@/components/AppUpdateNotice';
 import { ShopJoinDialog } from '@/shop/ShopJoinDialog';
 import { ShopApiProvider, useShopApi } from '@/shop/ShopApiProvider';
+import { OrdersProvider } from '@/orders/OrdersProvider';
+import type { Order } from '@/orders/store';
 import { useShopJoin } from '@/shop/useShopJoin';
 import { useShopPush } from '@/shop/useShopPush';
 
@@ -56,6 +67,7 @@ const ReviewScreen = lazy(() =>
  */
 type View =
   | 'tabs'
+  | 'notifications'
   | 'profile'
   | 'interests'
   | 'alerts'
@@ -63,6 +75,14 @@ type View =
   | 'locationSearch'
   | 'search'
   | 'weather'
+  /* The purchase record and the score dealers see. Pushed, like Profile: both are
+     account records rather than a sixth daily tab. */
+  | 'orders'
+  | 'creditScore'
+  /* Buy Product, opened from a shop, a product, an order or a chat. */
+  | 'buyProduct'
+  /* The shop picker that starts a purchase from Home. */
+  | 'chooseDealer'
   /*
    * The camera flow, pushed rather than tabbed.
    *
@@ -145,6 +165,10 @@ export function App({ services }: { services?: Services } = {}) {
                       another tab the way every other store does.
                     */}
                     <ShopApiProvider>
+                    {/* Orders sit inside the shop because one of their two halves
+                        is the shop's own answer: the provider reads the dealer's
+                        credit row and folds it back into the farmer's order. */}
+                    <OrdersProvider>
                     {/* Conversations, same idea: one chat document, opened from
                         wherever the farmer happens to be standing. */}
                     <ChatProvider>
@@ -158,10 +182,16 @@ export function App({ services }: { services?: Services } = {}) {
                       */}
                       <SpeechProvider>
                         <AiCreditsProvider>
-                          <Shell />
+                          {/* One photo viewer for the whole app: a shop cover, a
+                              product picture and a chat attachment all open the
+                              same way, wherever they were tapped. */}
+                          <ImagePreviewProvider>
+                            <Shell />
+                          </ImagePreviewProvider>
                         </AiCreditsProvider>
                       </SpeechProvider>
                     </ChatProvider>
+                    </OrdersProvider>
                     </ShopApiProvider>
                     <Toaster position="top-center" />
                   </CommunityProvider>
@@ -201,6 +231,9 @@ function Shell() {
    * them is unmounted while they are open.
    */
   const [shopSection, setShopSection] = useState<'products' | 'dealers'>('dealers');
+  /* Where Buy Product returns to, and what it is buying. */
+  const [buyTarget, setBuyTarget] = useState<BuyProductTarget | null>(null);
+  const [buyReturn, setBuyReturn] = useState<View>('tabs');
   /*
    * The detail trail: the shop or product currently open, and everything it was
    * reached through. Back pops one entry, so shop → product → shop → Back lands
@@ -235,13 +268,163 @@ function Shell() {
     setTab('chat');
   });
 
+  /*
+   * The phone's Back button.
+   *
+   * In the browser the history stack does this for us; in the installed APK there
+   * is no history, so Android delivers `backButton` to the WebView and, with no
+   * listener, the default is to close the app — which is the reported bug: Back did
+   * nothing visible and the farmer had to reach for the chevron at the top. This
+   * walks the app's own stack instead: close the open detail, leave the pushed
+   * screen, close the conversation, return to Home, and only then leave the app.
+   */
+  const backRef = useRef<() => boolean>(() => false);
+  /*
+   * Returns whether the app used the press. That answer is what lets the browser
+   * path tell "I went back a screen" from "this is the first screen", where Back
+   * should leave the site rather than trap the farmer in it.
+   */
+  backRef.current = () => {
+    if (view === 'buyProduct') {
+      setView(buyReturn);
+      return true;
+    }
+    if (view === 'orders' || view === 'creditScore') {
+      setView('profile');
+      return true;
+    }
+    if (view === 'chooseDealer') {
+      setView('tabs');
+      return true;
+    }
+    if (details.length > 0) {
+      setDetails((stack) => stack.slice(0, -1));
+      return true;
+    }
+    if (view !== 'tabs') {
+      setView('tabs');
+      return true;
+    }
+    if (tab === 'chat' && chat.openThreadKey !== null) {
+      chat.closeThread();
+      return true;
+    }
+    if (tab !== 'home') {
+      setTab('home');
+      return true;
+    }
+    if (Capacitor.isNativePlatform()) {
+      void import('@capacitor/app')
+        .then(({ App }) => App.exitApp())
+        .catch(() => undefined);
+      return true;
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let remove: (() => void) | undefined;
+    let cancelled = false;
+
+    void import('@capacitor/app')
+      .then(({ App }) =>
+        App.addListener('backButton', () => backRef.current()).then((listener) => {
+          /*
+           * React may have unmounted this effect while the import was in flight
+           * (the development build mounts twice). Without this check the first
+           * listener is never removed and one press navigates twice — which reads
+           * as "Back does nothing" because the app skips the screen it was on.
+           */
+          if (cancelled) {
+            void listener.remove();
+            return;
+          }
+          remove = () => void listener.remove();
+        }),
+      )
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+      remove?.();
+    };
+  }, []);
+
+  /*
+   * Back for the browser, the installed PWA and the Android WebView itself.
+   *
+   * The native listener above covers Android's hardware Back only when the shell
+   * reports a listener; when it does not, the plugin falls back to
+   * `webView.canGoBack()`. This app never pushes history entries, so that answer
+   * was always "no" and the press vanished — the reported bug. One sentinel entry
+   * gives the WebView somewhere to go, and `popstate` then runs the same stack walk
+   * the hardware button does. After a press the sentinel is put back, so Back keeps
+   * working screen after screen instead of escaping the app on the second press.
+   */
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history?.pushState) return;
+
+    const sentinelState = { farmerApp: true };
+    const ensureSentinel = () => {
+      const current = window.history.state as { farmerApp?: boolean } | null;
+      if (current?.farmerApp === true) return;
+      window.history.pushState(sentinelState, '');
+    };
+
+    ensureSentinel();
+    const onPopState = () => {
+      if (backRef.current()) ensureSentinel();
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  /* The bell's sheet asks for the full list; the shell is what can open a screen. */
+  useEffect(() => onNotificationScreen(() => setView('notifications')), []);
+
   /**
    * Opening a conversation from a dealer row, the chat list or the Scan result
    * lands on Chat with it already open — the same destination, whichever door the
    * farmer came through. Reading a thread is also what clears its unread count, so
    * the badge reflects something they actually did rather than a timer.
    */
-  const openThread = (dealerId: string) => {
+  /*
+   * The names of shops the farmer has tapped, by id.
+   *
+   * A shop in the dealer list is named before its conversation exists, and the chat
+   * screen had nothing to read a name from until the shop network answered — so it
+   * headed the thread "Shop". The tap carries the name; this keeps it for the life
+   * of the session, in memory only: a name is a label, not a conversation.
+   */
+  const [threadNames, setThreadNames] = useState<Record<string, string>>({});
+  /* The same for the counter's number: the row that was tapped showed it. */
+  const [threadPhones, setThreadPhones] = useState<Record<string, string>>({});
+  const openThread = (dealerId: string, name?: string, phone?: string | null) => {
+    if (name) {
+      setThreadNames((current) =>
+        current[dealerId] === name ? current : { ...current, [dealerId]: name },
+      );
+    }
+    if (phone) {
+      setThreadPhones((current) =>
+        current[dealerId] === phone ? current : { ...current, [dealerId]: phone },
+      );
+    }
+    /*
+     * A shop the farmer has not opened yet is opened at the shop's side first.
+     *
+     * The chat button on a dealer row used to jump straight to the thread screen,
+     * which left the shop backend still pointed at the previous shop: the heading
+     * named the shop the farmer tapped, the bubbles showed an empty thread, and the
+     * message went into the other shop's conversation. Asking the backend for this
+     * shop is what makes the heading, the thread and the send target the same shop.
+     */
+    if (shop.configured && shop.credential) {
+      const liveShopId = shop.activeShopId ?? shop.credential.shopId;
+      if (dealerId !== liveShopId) void shop.openShopConversation(dealerId);
+    }
     chat.openThread(dealerId);
     /*
      * A conversation opened from a shop or a product leaves the detail trail: the
@@ -267,6 +450,35 @@ function Shell() {
   /** One step back along the trail; the list itself when it runs out. */
   const closeDetail = () => setDetails((stack) => stack.slice(0, -1));
 
+  /**
+   * Opens Buy Product from wherever the farmer found it.
+   *
+   * The return view is recorded rather than inferred: the same screen is reached
+   * from Orders (which must still be there on Back), from a shop or product page
+   * (the detail trail is kept underneath), and from a conversation.
+   */
+  const openBuy = (target: BuyProductTarget, from: View) => {
+    setBuyTarget(target);
+    setBuyReturn(from);
+    setView('buyProduct');
+  };
+
+  const buyAgain = (order: Order) =>
+    openBuy(
+      {
+        dealerId: order.shopId,
+        shopName: order.shopName,
+        initialLines: order.lines,
+      },
+      'orders',
+    );
+
+  const editOrder = (order: Order) =>
+    openBuy(
+      { dealerId: order.shopId, shopName: order.shopName, editOrderId: order.id },
+      'orders',
+    );
+
   /*
    * First run, or the app. Not both.
    *
@@ -280,8 +492,24 @@ function Shell() {
   }
 
   return (
-    <div className="mx-auto flex h-dvh w-full max-w-[430px] flex-col bg-background text-foreground">
-      <main className="flex-1 overflow-y-auto">
+    /*
+     * The shell owns the viewport, so a screen can own its own scrolling.
+     *
+     * `h-dvh` alone is not enough on a phone: some WebViews report a viewport
+     * shorter than the window (measured on a device: the whole app drew in the top
+     * two-thirds, with blank page below the tab bar). Pinning the shell to the
+     * viewport fixes it to the actual window, and `overflow-hidden` keeps the page
+     * itself from scrolling — a chat that scrolls the page and the thread at the
+     * same time is what leaves the composer floating above empty space.
+     */
+    <div className="fixed inset-0 mx-auto flex w-full max-w-[430px] flex-col overflow-hidden bg-background text-foreground">
+      <main className="min-h-0 flex-1 overflow-y-auto">
+        {/* Every notification, grouped by when it arrived. Pushed from the bell's
+            sheet, whose heading is the door to it. */}
+        {view === 'notifications' ? (
+          <NotificationsScreen onBack={() => setView('tabs')} />
+        ) : null}
+
         {view === 'profile' ? (
           <ProfileScreen
             onBack={() => setView('tabs')}
@@ -294,6 +522,48 @@ function Shell() {
             onOpenReview={() => setView('review')}
             onOpenLocationSearch={() => {
               setLocationReturn('profile');
+              setView('locationSearch');
+            }}
+            onOpenOrders={() => setView('orders')}
+            onOpenCreditScore={() => setView('creditScore')}
+          />
+        ) : null}
+
+        {view === 'orders' ? (
+          <OrdersScreen
+            onBack={() => setView('profile')}
+            onOpenScore={() => setView('creditScore')}
+            onBuyAgain={buyAgain}
+            onEdit={editOrder}
+          />
+        ) : null}
+
+        {view === 'creditScore' ? (
+          <CreditScoreScreen
+            onBack={() => setView('profile')}
+            onOpenOrders={() => setView('orders')}
+          />
+        ) : null}
+
+        {view === 'buyProduct' && buyTarget ? (
+          <BuyProductScreen
+            target={buyTarget}
+            onBack={() => setView(buyReturn)}
+            onDone={() => {
+              setBuyTarget(null);
+              setView('orders');
+            }}
+          />
+        ) : null}
+
+        {view === 'chooseDealer' ? (
+          <ChooseDealerScreen
+            onBack={() => setView('tabs')}
+            onSelect={(dealerId, shopName) =>
+              openBuy({ dealerId, shopName }, 'chooseDealer')
+            }
+            onSetLocation={() => {
+              setLocationReturn('chooseDealer');
               setView('locationSearch');
             }}
           />
@@ -382,13 +652,16 @@ function Shell() {
         {/* Whatever is on top of the detail trail: a shop in full, or one
             product with its catalogue entry above and the shops that list it
             below. Both read the services rather than a list held in a screen. */}
-        {detail !== null ? (
+        {detail !== null && view !== 'buyProduct' ? (
           detail.kind === 'dealer' ? (
             <DealerDetailScreen
               dealerId={detail.dealerId}
               onBack={closeDetail}
               onOpenChat={openThread}
               onOpenProduct={openProduct}
+              onBuyProduct={({ dealerId, shopName }) =>
+                openBuy({ dealerId, shopName }, 'tabs')
+              }
             />
           ) : (
             <ProductDetailScreen
@@ -397,6 +670,9 @@ function Shell() {
               onBack={closeDetail}
               onOpenDealer={openDealer}
               onOpenChat={openThread}
+              onBuyProduct={({ dealerId, shopName, productId }) =>
+                openBuy({ dealerId, shopName, initialProductId: productId ?? null }, 'tabs')
+              }
             />
           )
         ) : null}
@@ -411,6 +687,8 @@ function Shell() {
               setView('locationSearch');
             }}
             onOpenCommunity={() => setTab('community')}
+            onOpenChat={openThread}
+            onChooseDealer={() => setView('chooseDealer')}
           />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'dealers' ? (
@@ -418,6 +696,10 @@ function Shell() {
             section={shopSection}
             onSectionChange={setShopSection}
             onOpenChat={openThread}
+            onOpenShopChat={(shopId, name, phone) => {
+              openThread(shopId, name, phone);
+              setTab('chat');
+            }}
             onOpenSearch={() => setView('search')}
             onOpenDealer={openDealer}
             onOpenProduct={openProduct}
@@ -431,10 +713,20 @@ function Shell() {
           <AssistantScreen onBack={() => setTab('home')} />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'chat' ? (
-          <ChatScreen onBrowseDealers={() => setTab('dealers')} />
+          <ChatScreen
+            onBrowseDealers={() => setTab('dealers')}
+            onOpenDealer={openDealer}
+            dealerNames={threadNames}
+            dealerPhones={threadPhones}
+            onBuyProduct={(shopId, shopName) => openBuy({ dealerId: shopId, shopName }, 'tabs')}
+          />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'community' ? <CommunityScreen /> : null}
       </main>
+
+      {/* A downloaded update waits here until the farmer says yes: see
+          `AppUpdateNotice` and `services/liveUpdate.ts`. */}
+      <AppUpdateNotice />
 
       {/* Over the tabs, under nothing: a join is a single question and the app
           stays where it was once it is answered. */}
@@ -450,7 +742,13 @@ function Shell() {
       {/* The assistant is the one tab that takes the whole screen: a conversation
           with a tab bar under the composer reads as a form. Back returns to the
           tab it was opened from, so nothing needs the bar to be escapable. */}
-      {view === 'tabs' && detail === null && tab !== 'assistant' ? (
+      {/* The assistant and an open conversation both take the whole screen: a bar
+          under a composer is a form, and a conversation with a shop is somewhere
+          the farmer goes to write, not somewhere to switch tabs. */}
+      {view === 'tabs' &&
+      detail === null &&
+      tab !== 'assistant' &&
+      !(tab === 'chat' && chat.openThreadKey !== null) ? (
         <AppTabBar
           value={tab}
           onChange={(next) => {

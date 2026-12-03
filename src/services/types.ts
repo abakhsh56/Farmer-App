@@ -66,6 +66,26 @@ export type WeatherNow = {
    * is not half English in Urdu. Same shape as the market feed's commodity names.
    */
   conditionKey?: MessageKey;
+  /**
+   * Dew point, when the provider reports it. Delta T (temperature minus dew
+   * point) is the spray-safety number, and deriving it from a real dew point is
+   * the difference between an advisory and a guess.
+   */
+  dewPointC?: number | null;
+};
+
+/** One hour of the next day, which is the resolution a spray window needs. */
+export type WeatherHour = {
+  /** Epoch milliseconds, in the farmer's own timezone. */
+  at: number;
+  tempC: number | null;
+  humidityPct: number | null;
+  windKph: number | null;
+  precipMm: number | null;
+  precipChancePct: number | null;
+  dewPointC: number | null;
+  conditionText: string | null;
+  conditionKey?: MessageKey;
 };
 
 export type WeatherDay = {
@@ -90,6 +110,12 @@ export interface WeatherProvider {
   /** Current conditions. Never throws: a failure is reported inside the result. */
   current(point: GeoPoint): Promise<Sourced<WeatherNow>>;
   forecast(point: GeoPoint, days: number): Promise<Sourced<WeatherDay[]>>;
+  /**
+   * The next hours, when the provider has them. Optional on purpose: a provider
+   * that cannot answer by the hour is not broken, and an advisory built without
+   * hours must say less rather than invent a window.
+   */
+  hourly?(point: GeoPoint, hours?: number): Promise<Sourced<WeatherHour[]>>;
 }
 
 /**
@@ -180,6 +206,120 @@ export function rateRange(rates: readonly MarketRate[]): { min: number; max: num
 /** The agricultural domain gate. Off-domain questions are refused, not answered. */
 export type AiGate = 'agriculture' | 'off_domain' | 'not_covered';
 
+/**
+ * What the app currently knows, handed to the assistant with every message.
+ *
+ * The assistant is a conversation, not a router: a farmer can ask about rain,
+ * a price, a shop or a disease in any wording, and the model decides what is
+ * relevant. For that to be data-backed rather than invented, the same readings
+ * the screens show travel with the question. Every field is optional because a
+ * reading may genuinely be unavailable, and the answer must then say so rather
+ * than fill the gap.
+ */
+export type AiAppWeather = {
+  tempC: number | null;
+  humidityPct: number | null;
+  windKph: number | null;
+  condition: string | null;
+  /** When the provider observed it, not when the phone read it. */
+  observedAt: number;
+  source: string;
+};
+
+export type AiAppDealer = {
+  name: string;
+  /** Null when the shop has no published coordinates. */
+  distanceKm: number | null;
+  openNow: boolean | null;
+  verified: boolean;
+  /**
+   * The number the counter is reached on, exactly as the shop network holds it.
+   *
+   * "Which shop, and what is its number?" is the most common shop question, and
+   * it used to be unanswerable: the dealer rows the assistant received carried a
+   * name and a distance and nothing to call. A number travels only when a source
+   * actually has one — an absent number is never filled in.
+   */
+  phone?: string | null;
+  /** The shop's own address or area label, when it publishes one. */
+  address?: string | null;
+};
+
+/** One product, in the shop that lists it — the answer to "who has urea near me?". */
+export type AiAppProduct = {
+  name: string;
+  brand: string | null;
+  category: string | null;
+  packSize: string | null;
+  /** The shop's own asking price; null when the shop has not quoted one. */
+  price: number | null;
+  currency: string | null;
+  inStock: boolean | null;
+  availableQty: number | null;
+  shop: string;
+  distanceKm: number | null;
+  phone?: string | null;
+};
+
+export type AiAppRate = {
+  name: string;
+  min: number | null;
+  max: number | null;
+  market: string;
+  observedAt: number;
+};
+
+export type AiAppAdvisory = {
+  title: string;
+  body: string;
+  source: string | null;
+  kind: string;
+};
+
+/** A credit request as the credit screen shows it, already translated. */
+export type AiAppCredit = {
+  shop: string;
+  product: string | null;
+  status: string;
+  amount: number | null;
+  fee: number | null;
+  due: string | null;
+  /** What is still owed on an accepted agreement; null when none is open. */
+  outstanding: number | null;
+};
+
+/** A field-visit request the farmer has made to a shop. */
+export type AiAppVisit = {
+  shop: string;
+  status: string;
+  requestedAt: number | null;
+};
+
+export type AiAppData = {
+  weather?: AiAppWeather | null;
+  dealers?: AiAppDealer[];
+  /** Live listings near the farmer, matched against what they just asked. */
+  products?: AiAppProduct[];
+  market?: AiAppRate[];
+  /** The approved advice already shown on Home, for "what is around me". */
+  advisories?: AiAppAdvisory[];
+  crop?: string | null;
+  stage?: string | null;
+  district?: string | null;
+  place?: string | null;
+  /**
+   * The farmer's point, so server-side modules (the area feed, the soil layer)
+   * can be read for the place they are standing in rather than the saved one.
+   */
+  point?: GeoPoint | null;
+  radiusKm?: number | null;
+  /** The farmer's own credit requests, so "how much do I owe?" is answerable. */
+  credit?: AiAppCredit[];
+  /** Field visits asked of a shop, and whether the shop answered. */
+  visits?: AiAppVisit[];
+  now?: number;
+};
+
 export type AiContext = {
   /** Confirmed crop facts only. Inferences are passed separately, and labelled. */
   cropCode?: string;
@@ -190,6 +330,17 @@ export type AiContext = {
   weatherUsable?: boolean;
   /** Recent behaviour, already weighted. Relevance only, never asserted as fact. */
   signalSubjects?: string[];
+  /**
+   * The last few turns of this farmer's conversation, oldest first. It is what
+   * makes a follow-up ("aur uske baad?") answerable; the gateway treats it as
+   * context for continuity, never as an agricultural fact.
+   */
+  history?: Array<{ role: 'farmer' | 'assistant'; text: string }>;
+  /**
+   * Live readings from the same services the screens use. The gateway treats
+   * this as reference data: it may quote it, it may not invent past it.
+   */
+  appData?: AiAppData;
 };
 
 export type AiKnowledgeTier = 'verified' | 'supplementary' | 'community';
@@ -431,6 +582,15 @@ export type DealerSummary = {
   address?: string | null;
   /** Contact number the shop publishes for farmers. */
   phone?: string | null;
+  /**
+   * The shop's own picture, when the source publishes one.
+   *
+   * A marketplace row carries the photo of the product it listed, and that is the
+   * only picture there is for a branch; the shop page uses it as a cover and the
+   * avatar falls back to the shop's initials. Absent is honest — a shop with no
+   * photo is drawn, not given a stock image.
+   */
+  imageUrl?: string | null;
   /** Year the shop started trading, when the source reports it. */
   establishedYear?: number | null;
 };
@@ -453,6 +613,8 @@ export type DealerProduct = {
   unitPrice: number | null;
   currency: string;
   syncState: 'fresh' | 'stale' | 'unreachable';
+  /** The photo the shop published for this listing, when it published one. */
+  imageUrl?: string | null;
 };
 
 /**
@@ -495,7 +657,7 @@ export type StockistQuery = {
 export interface DealerProvider {
   readonly name: string;
   /** Hard ceiling, applied by the provider as well as by the UI. */
-  readonly maxRadiusKm: 100;
+  readonly maxRadiusKm: 150;
   search(query: DealerSearchQuery): Promise<Sourced<DealerSummary[]>>;
   products(dealerId: string): Promise<Sourced<DealerProduct[]>>;
   /** Where one canonical product can be bought right now, nearest first. */
@@ -568,7 +730,16 @@ export type Collection =
    * harder to reason about — and would send an assistant turn to a shop's thread
    * the moment the two shared a store.
    */
-  | 'assistant';
+  | 'assistant'
+  /*
+   * The farmer's orders and their own credit ledger.
+   *
+   * A document of its own rather than a corner of `credit`: that book is the
+   * app's older merchant-credit workflow, and mixing the two would make "what do
+   * I owe?" read from two ledgers. Orders are the farmer's purchase requests and
+   * their repayments; the credit score is derived from this one document.
+   */
+  | 'orders';
 
 export interface Repository {
   readonly name: string;

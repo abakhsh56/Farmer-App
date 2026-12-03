@@ -87,6 +87,14 @@ export function ScanScreen({
   const [crop, setCrop] = useState<string>('crop.cotton');
   const [symptom, setSymptom] = useState<string>('scan.symptom.holes');
 
+  /* The verdict is the sentence a farmer acts on, so its voice is made while the
+     result is being read, not after the speaker is pressed. */
+  const verdictSpeech = `${t('scan.diagnosis', { percent: MATCH })}. ${t('scan.advice')}`;
+  const warmVoice = speech.warm;
+  useEffect(() => {
+    if (step === 'result') warmVoice(speechTag, verdictSpeech);
+  }, [step, warmVoice, speechTag, verdictSpeech]);
+
   /* The radius the farmer chose on the location page, so "no shop within N km"
      here is about the same N km the dealer list searched. */
   const location = useLocation();
@@ -353,7 +361,7 @@ export function ScanScreen({
               }
               speech.speak({
                 id: 'scan-verdict',
-                text: `${t('scan.diagnosis', { percent: MATCH })}. ${t('scan.advice')}`,
+                text: verdictSpeech,
                 lang: speechTag,
               });
             }}

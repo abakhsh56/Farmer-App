@@ -11,6 +11,7 @@ import {
 import { useLocale } from '@/i18n/LocaleProvider';
 import {
   pickVoice,
+  primeSpeechPlayback,
   speakText,
   speakWithAppVoice,
   speechSupported,
@@ -134,6 +135,15 @@ export function SpeechProvider({ children }: { children: ReactNode }) {
 
   const speak = useCallback<SpeechValue['speak']>(
     ({ id, text }) => {
+      /*
+       * Unlock playback in the press itself.
+       *
+       * The carried voice is fetched, which is long enough for a WebView to decide
+       * the gesture is over and block the audio. A silent clip played here keeps the
+       * element authorised, so the first sentence is heard instead of the button
+       * appearing to do nothing.
+       */
+      primeSpeechPlayback();
       const onEnd = () => setSpeaking((current) => (current === id ? null : current));
 
       /*

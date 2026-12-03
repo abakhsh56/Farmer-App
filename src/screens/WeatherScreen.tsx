@@ -296,6 +296,14 @@ export function WeatherScreen({ onBack }: { onBack: () => void }) {
     .filter((part): part is string => Boolean(part))
     .join('. ');
 
+  /* The reading is prepared before a finger reaches the pill, so the press is
+     sound rather than a wait. Keeping every sentence ready matters more than the
+     first one: the button must not turn into a spinner halfway through. */
+  const warmVoice = speech.warm;
+  useEffect(() => {
+    if (spokenSummary) warmVoice(speechTag, spokenSummary);
+  }, [warmVoice, speechTag, spokenSummary]);
+
   return (
     <div className="weather-sky relative flex min-h-dvh flex-col px-5 pt-4 pb-10 text-foreground">
       <header className="flex items-center justify-between gap-3">

@@ -38,20 +38,150 @@ const DAILY_CAP = 40;
 const seen = new Map();
 
 function throttled(address) {
+  return throttledIn(seen, address, MIN_GAP_MS, DAILY_CAP);
+}
+
+/** The same rule, with its own book, for the heavier upload.
+ *
+ * Transcription carries up to a few hundred kB of audio per request and is the
+ * more expensive of the two calls, so it gets its own counter rather than sharing
+ * the speech one — pressing Listen should not spend the microphone's allowance. */
+const heard = new Map();
+const TRANSCRIBE_GAP_MS = 1500;
+const TRANSCRIBE_DAILY_CAP = 80;
+
+function throttledIn(store, address, minGap, dailyCap) {
   const today = new Date().toISOString().slice(0, 10);
-  const entry = seen.get(address);
+  const entry = store.get(address);
   const now = Date.now();
 
   if (!entry || entry.day !== today) {
-    seen.set(address, { last: now, count: 1, day: today });
+    store.set(address, { last: now, count: 1, day: today });
     return false;
   }
-  if (entry.count >= DAILY_CAP) return true;
-  if (now - entry.last < MIN_GAP_MS) return true;
+  if (entry.count >= dailyCap) return true;
+  if (now - entry.last < minGap) return true;
 
   entry.last = now;
   entry.count += 1;
   return false;
+}
+
+/* ── speech in ────────────────────────────────────────────────────────────── */
+
+/**
+ * Models that accept audio input, best first.
+ *
+ * Same contract as `api/transcribe.ts`: the purpose-built transcriber first, then
+ * the multimodal flash models. A 429 moves to the next model because the free-tier
+ * quotas are per model; any other refusal is the provider saying no to the request
+ * itself.
+ */
+const TRANSCRIBE_MODELS = ['gemini-3.5-transcribe', 'gemini-2.5-flash', 'gemini-3.8-flash'];
+
+/** Base64 characters, not bytes — about 6 MB of audio, far more than one sentence. */
+const MAX_AUDIO_CHARS = 8 * 1024 * 1024;
+
+/**
+ * What the model is told. The speaker is a farmer in Punjab, the words go into
+ * Urdu script, and the reply is the transcript and nothing else — a model that
+ * translates instead answers a question nobody asked.
+ */
+const TRANSCRIBE_INSTRUCTION = [
+  'Transcribe this voice recording word for word.',
+  'The speaker is a farmer in Punjab, Pakistan, speaking Urdu (possibly with Punjabi words).',
+  'Write the transcript in Urdu script, exactly as spoken.',
+  'Do not translate, do not summarise, do not add commentary, do not use quotation marks.',
+  'If you hear no speech at all, reply with nothing.',
+].join(' ');
+
+function transcriptOf(payload) {
+  const parts = payload?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return null;
+  const text = parts.map((part) => part?.text ?? '').join(' ').trim();
+  return text;
+}
+
+/**
+ * Speech in, Urdu text out.
+ *
+ * The app's microphone needs one host that exists in the installed APK and on the
+ * static site, where `/api/transcribe` — a Vercel function — is not there to
+ * answer. This route is that host: the same key, held here, never on a device.
+ */
+async function handleTranscribe(request, env, origin) {
+  if (!env.GEMINI_API_KEY) return json({ error: 'transcribe-not-configured' }, 503, origin);
+
+  const address = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  if (throttledIn(heard, address, TRANSCRIBE_GAP_MS, TRANSCRIBE_DAILY_CAP)) {
+    return json({ error: 'transcribe-busy' }, 429, origin);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'audio-required' }, 400, origin);
+  }
+
+  const data = typeof body?.audio === 'string' ? body.audio.trim() : '';
+  if (data.length === 0 || data.length > MAX_AUDIO_CHARS) {
+    return json({ error: 'audio-required', maxChars: MAX_AUDIO_CHARS }, 400, origin);
+  }
+
+  const mimeType =
+    typeof body?.mimeType === 'string' && body.mimeType.includes('/')
+      ? body.mimeType
+      : 'audio/webm';
+
+  const payload = JSON.stringify({
+    contents: [{ parts: [{ inlineData: { mimeType, data } }, { text: TRANSCRIBE_INSTRUCTION }] }],
+    generationConfig: { temperature: 0 },
+  });
+
+  let exhausted = 0;
+  let lastStatus = null;
+
+  for (const model of TRANSCRIBE_MODELS) {
+    let upstream;
+    try {
+      upstream = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+          body: payload,
+        },
+      );
+    } catch {
+      lastStatus = 'unreachable';
+      continue;
+    }
+
+    if (upstream.status === 429) {
+      exhausted += 1;
+      continue;
+    }
+    if (!upstream.ok) {
+      lastStatus = upstream.status;
+      continue;
+    }
+
+    const words = transcriptOf(await upstream.json().catch(() => null));
+    if (words === null) {
+      lastStatus = 'no-words';
+      continue;
+    }
+
+    /* An empty transcript is a real answer — silence, or a field recording — and
+       the app says "nothing was heard" rather than inventing a sentence. */
+    return json({ text: words }, 200, origin);
+  }
+
+  if (exhausted > 0 && exhausted === TRANSCRIBE_MODELS.length) {
+    return json({ error: 'transcribe-busy' }, 429, origin);
+  }
+  return json({ error: 'transcribe-upstream-failed', reason: lastStatus }, 502, origin);
 }
 
 function wav(pcm) {
@@ -128,6 +258,13 @@ export default {
 
     if (request.method !== 'POST') {
       return json({ error: 'method-not-allowed' }, 405, origin);
+    }
+
+    /* One Worker, two directions: `/transcribe` is speech in, the root is speech
+       out. The app posts to `/transcribe` for the microphone so both calls share
+       one host, one key and one allow-list. */
+    if (new URL(request.url).pathname.replace(/\/+$/, '').endsWith('/transcribe')) {
+      return handleTranscribe(request, env, origin);
     }
 
     if (!env.GEMINI_API_KEY) return json({ error: 'voice-not-configured' }, 503, origin);
