@@ -170,6 +170,20 @@ export default defineConfig(({ mode }) => {
               /* MapLibre's worker and the font subset push past the 2 MB default. */
               maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
               cleanupOutdatedCaches: true,
+              /*
+               * A new deployment must replace the old one instead of waiting.
+               *
+               * Without these, a worker that finished installing sits in `waiting`
+               * until every tab of the app is closed — and the old worker keeps
+               * serving its cached `index.html` and its cached bundle, so a
+               * deployed change is invisible to anybody who keeps the app open.
+               * Measured on staging 2026-12-04: page ran `index-CRLD7kVF.js` while
+               * the site served `index-CFgv6L_z.js`. `clientsClaim` makes the new
+               * worker take the open pages, which is what fires the app's one
+               * reload onto the build that was actually shipped.
+               */
+              skipWaiting: true,
+              clientsClaim: true,
             },
           }),
         ]),
