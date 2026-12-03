@@ -1,54 +1,100 @@
-import { useEffect, useState } from 'react';
+import { Mic, Play, Square, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { useLocale } from '@/i18n/LocaleProvider';
 import { useSession } from '@/session/SessionProvider';
 import { useShopApi } from './ShopApiProvider';
 import { normaliseShopCode } from './api/deepLink';
+import { formatDuration, voiceMimeTypeFor, voiceRecordingSupported } from './api/media';
+import { VoiceComposer, useRecorderFailureText } from '@/chat/VoiceComposer';
+import { useVoiceRecorder } from '@/chat/useVoiceRecorder';
+import type { PendingRecording } from '@/chat/useVoiceRecorder';
 
 /**
- * Asking the shop for something.
+ * Asking the shop for a visit.
  *
- * Credit and a field visit are two rows in the same contract and two answers to the
- * same question — "can I get this from you?" — so they are one sheet with a mode
- * rather than two dialogs that drift apart. The shop's thread records both as
- * events, which is why neither is sent as a chat message: a request beside a request
- * is a message the owner has to interpret.
- *
- * Nothing is sent until the shop accepts it, and the sheet stays open until then.
+ * A visit request carries three things a farmer can actually give: a personal
+ * note, a voice message and the time that suits him. The note and the time are
+ * the visit row itself; the recording is sent as the same voice note the chat
+ * composer sends, so the owner hears the farmer's own words rather than a summary
+ * of them. Nothing is sent until the shop accepts it, and the sheet stays open
+ * until then.
  */
 
-type Mode = 'credit' | 'visit';
-
 type Props = {
-  mode: Mode;
   onClose: () => void;
 };
 
-export function ShopRequestSheet({ mode, onClose }: Props) {
+export function ShopRequestSheet({ onClose }: Props) {
   const { t } = useLocale();
   const shop = useShopApi();
-  const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
-  const [purpose, setPurpose] = useState('');
   const [window, setWindow] = useState('');
   const [sending, setSending] = useState(false);
+  const recorder = useVoiceRecorder();
+  const recorderError = useRecorderFailureText(recorder.failure);
+  const [voice, setVoice] = useState<PendingRecording | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const preview = useRef<HTMLAudioElement | null>(null);
+  const canRecord = voiceRecordingSupported() && shop.mediaSupported;
+
+  /* One object URL for the attached recording, revoked when it is replaced or the
+     sheet closes: a cancelled voice note must not stay in the page's memory. */
+  useEffect(() => {
+    if (!voice) {
+      preview.current?.pause();
+      preview.current = null;
+      setPreviewing(false);
+      return;
+    }
+    const url = URL.createObjectURL(voice.blob);
+    return () => {
+      preview.current?.pause();
+      preview.current = null;
+      setPreviewing(false);
+      URL.revokeObjectURL(url);
+    };
+  }, [voice]);
+
+  const listen = () => {
+    if (!voice) return;
+    if (previewing) {
+      preview.current?.pause();
+      setPreviewing(false);
+      return;
+    }
+    const url = URL.createObjectURL(voice.blob);
+    const element = preview.current ?? new Audio(url);
+    if (preview.current && element.src !== url) element.src = url;
+    preview.current = element;
+    element.currentTime = 0;
+    void element.play().then(
+      () => setPreviewing(true),
+      () => setPreviewing(false),
+    );
+    element.onended = () => setPreviewing(false);
+  };
 
   const submit = async () => {
     setSending(true);
     try {
-      const ok =
-        mode === 'credit'
-          ? await (async () => {
-              const value = Number(amount.replace(/[^0-9.]/g, ''));
-              if (!Number.isFinite(value) || value <= 0) {
-                toast.error(t('shop.request.badAmount'));
-                return false;
-              }
-              return shop.askCredit(value, note.trim() || null);
-            })()
-          : await shop.askVisit(purpose.trim() || null, window.trim() || null);
+      /* The recording goes first. A visit row that says \"voice message\" while the
+         bytes never arrived would be the one thing this sheet must not do. */
+      if (voice) {
+        const delivered = await shop.sendMedia({
+          kind: 'voice',
+          blob: voice.blob,
+          mimeType: voiceMimeTypeFor(voice.mimeType),
+          durationMs: voice.durationMs,
+        });
+        if (!delivered) {
+          toast.error(t('shop.failed'));
+          return;
+        }
+      }
 
+      const ok = await shop.askVisit(note.trim() || null, window.trim() || null);
       if (ok) {
         toast.success(t('shop.request.sent'));
         onClose();
@@ -60,51 +106,100 @@ export function ShopRequestSheet({ mode, onClose }: Props) {
     }
   };
 
+  const attach = (recording: PendingRecording) => {
+    setVoice(recording);
+    recorder.take();
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 px-4 pb-6">
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={mode === 'credit' ? t('shop.request.credit') : t('shop.request.visit')}
-        className="w-full max-w-[430px] rounded-xl bg-card p-4 shadow-lg"
+        aria-label={t('shop.request.visit')}
+        className="max-h-[88dvh] w-full max-w-[430px] overflow-y-auto rounded-xl bg-card p-4 shadow-lg"
       >
-        <p className="text-subheading">
-          {mode === 'credit' ? t('shop.request.credit') : t('shop.request.visit')}
-        </p>
+        <p className="text-subheading">{t('shop.request.visit')}</p>
+        <p className="mt-0.5 text-caption text-muted-foreground">{t('shop.request.visitHint')}</p>
 
-        {mode === 'credit' ? (
-          <div className="mt-3 space-y-2">
-            <label className="block text-caption text-muted-foreground" htmlFor="shop-amount">
-              {t('shop.request.amount')}
-            </label>
-            <input
-              id="shop-amount"
-              inputMode="decimal"
-              value={amount}
-              onChange={(event) => setAmount(event.target.value)}
-              className="h-11 w-full rounded-md bg-muted px-3.5 text-body"
-            />
+        <div className="mt-3 space-y-3">
+          <div>
             <label className="block text-caption text-muted-foreground" htmlFor="shop-note">
               {t('shop.request.note')}
             </label>
-            <input
+            <textarea
               id="shop-note"
+              rows={3}
               value={note}
               onChange={(event) => setNote(event.target.value)}
-              className="h-11 w-full rounded-md bg-muted px-3.5 text-body"
+              placeholder={t('shop.request.notePlaceholder')}
+              className="mt-1 min-h-20 w-full resize-none rounded-md bg-muted px-3.5 py-2.5 text-body"
             />
           </div>
-        ) : (
-          <div className="mt-3 space-y-2">
-            <label className="block text-caption text-muted-foreground" htmlFor="shop-purpose">
-              {t('shop.request.purpose')}
-            </label>
-            <input
-              id="shop-purpose"
-              value={purpose}
-              onChange={(event) => setPurpose(event.target.value)}
-              className="h-11 w-full rounded-md bg-muted px-3.5 text-body"
-            />
+
+          {canRecord ? (
+            <div>
+              <p className="text-caption text-muted-foreground">{t('shop.request.voice')}</p>
+
+              {recorder.status !== 'idle' ? (
+                <div className="mt-1 overflow-hidden rounded-md border border-border">
+                  <VoiceComposer
+                    status={recorder.status}
+                    durationMs={recorder.durationMs}
+                    recording={recorder.recording}
+                    onSendNow={() => recorder.stop()}
+                    onCancel={recorder.cancel}
+                    onSend={attach}
+                  />
+                </div>
+              ) : voice ? (
+                <div className="mt-1 flex items-center gap-2 rounded-md bg-muted px-3 py-2">
+                  <button
+                    type="button"
+                    onClick={listen}
+                    aria-label={previewing ? t('chat.voice.pause') : t('chat.voice.play')}
+                    className="grid size-9 shrink-0 place-items-center rounded-full bg-background text-brand"
+                  >
+                    {previewing ? (
+                      <Square className="size-3.5" aria-hidden />
+                    ) : (
+                      <Play className="size-4 rtl:-scale-x-100" aria-hidden />
+                    )}
+                  </button>
+                  <span className="flex-1 text-body-sm tabular-nums">
+                    {t('shop.request.voiceReady', { duration: formatDuration(voice.durationMs) })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setVoice(null)}
+                    aria-label={t('chat.voice.cancel')}
+                    className="grid size-9 shrink-0 place-items-center rounded-full text-muted-foreground"
+                  >
+                    <Trash2 className="size-4" aria-hidden />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void recorder.start()}
+                  className="mt-1 flex w-full items-center gap-2 rounded-md border border-dashed border-border px-3 py-2.5 text-start text-body-sm text-muted-foreground"
+                >
+                  <span className="grid size-8 shrink-0 place-items-center rounded-full bg-brand-soft text-brand">
+                    <Mic className="size-4" aria-hidden />
+                  </span>
+                  {t('shop.request.voiceRecord')}
+                </button>
+              )}
+
+              {recorderError ? (
+                <p role="status" className="mt-1 text-caption text-amber-700 dark:text-amber-100">
+                  {recorderError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div>
             <label className="block text-caption text-muted-foreground" htmlFor="shop-window">
               {t('shop.request.window')}
             </label>
@@ -112,17 +207,22 @@ export function ShopRequestSheet({ mode, onClose }: Props) {
               id="shop-window"
               value={window}
               onChange={(event) => setWindow(event.target.value)}
-              className="h-11 w-full rounded-md bg-muted px-3.5 text-body"
+              placeholder={t('shop.request.windowPlaceholder')}
+              className="mt-1 h-11 w-full rounded-md bg-muted px-3.5 text-body"
             />
           </div>
-        )}
+        </div>
 
         <div className="mt-4 flex gap-2">
           <Button variant="outline" className="h-11 flex-1 rounded-full" onClick={onClose}>
             {t('common.cancel')}
           </Button>
-          <Button className="h-11 flex-1 rounded-full" onClick={() => void submit()} disabled={sending}>
-            {t('shop.request.send')}
+          <Button
+            className="h-11 flex-1 rounded-full"
+            onClick={() => void submit()}
+            disabled={sending || recorder.status !== 'idle'}
+          >
+            {sending ? t('shop.request.sending') : t('shop.request.send')}
           </Button>
         </div>
       </div>

@@ -49,10 +49,13 @@ async function ready(): Promise<NotificationsPlugin | null> {
   if (channelReady) return notifications;
 
   try {
-    let permission = await notifications.checkPermissions();
-    if (permission.display !== 'granted') {
-      permission = await notifications.requestPermissions();
-    }
+    /*
+     * Checked, not requested. A reply can arrive while the farmer is doing
+     * something else, and a permission dialog over that screen explains nothing —
+     * the notification settings screen is where this is turned on. A phone that
+     * has not allowed it still shows the reply in the chat.
+     */
+    const permission = await notifications.checkPermissions();
     if (permission.display !== 'granted') return null;
 
     try {

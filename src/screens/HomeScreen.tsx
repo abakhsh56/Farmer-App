@@ -66,6 +66,7 @@ export function HomeScreen({
   onOpenCommunity,
   onOpenWeather,
   onOpenChat,
+  onChooseDealer,
 }: {
   onScan: () => void;
   onOpenProfile: () => void;
@@ -74,6 +75,8 @@ export function HomeScreen({
   onOpenWeather: () => void;
   /** Opens a conversation — the way into a credit offer the shop has made. */
   onOpenChat: (shopId: string) => void;
+  /** Starts a purchase by choosing the shop it is for. */
+  onChooseDealer: () => void;
 }) {
   const { t, locale, tIn } = useLocale();
   const credit = useCredit();
@@ -464,12 +467,11 @@ export function HomeScreen({
               }
               className="flex items-center gap-1.5 rounded-full bg-white/12 px-3 py-1.5 text-label text-white"
             >
-              <Volume2 className="size-4" aria-hidden />
-              {preparingVoice
-                ? t('weather.preparing')
-                : listening
-                  ? t('weather.stopListening')
-                  : t('weather.listen')}
+              <Volume2
+                className={`size-4 ${preparingVoice ? 'motion-safe:animate-pulse' : ''}`}
+                aria-hidden
+              />
+              {listening ? t('weather.stopListening') : t('weather.listen')}
             </button>
           ) : null}
         </div>
@@ -722,7 +724,7 @@ export function HomeScreen({
            */}
           <button
             type="button"
-            onClick={() => credit.open()}
+            onClick={onChooseDealer}
             className="mt-3 flex w-full items-center justify-between gap-2 text-start"
           >
             <span className="text-label text-brand">{t('credit.entry')}</span>
@@ -736,7 +738,7 @@ export function HomeScreen({
         */
         <button
           type="button"
-          onClick={() => requestIdentity(() => credit.open(), 'session.why.creditBook')}
+          onClick={() => requestIdentity(onChooseDealer, 'session.why.creditBook')}
           className="flex w-full items-center gap-3 rounded-lg border border-border bg-card p-4 text-start"
         >
           <span className="grid size-10 shrink-0 place-items-center rounded-full bg-muted">

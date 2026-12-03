@@ -42,6 +42,8 @@ type Props = {
   onBack: () => void;
   onOpenChat: (dealerId: string) => void;
   onOpenProduct: (target: { canonicalProductId: string; dealerId: string }) => void;
+  /** Opens the shop's shelf for a purchase request. */
+  onBuyProduct: (target: { dealerId: string; shopName: string; productId?: string | null }) => void;
 };
 
 /**
@@ -71,7 +73,7 @@ type Props = {
  *  · A listing whose projection is stale says so once, at the top of the list,
  *    rather than dressing every row as if it were this morning's count.
  */
-export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct }: Props) {
+export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct, onBuyProduct }: Props) {
   const { t, locale } = useLocale();
   const location = useLocation();
   const openImage = useImageViewer().open;
@@ -427,19 +429,21 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
 
           {/* The two things a farmer came to do. */}
           <div className="mt-3 flex gap-2">
-            <Button className="h-11 flex-1 rounded-full" onClick={() => onOpenChat(entry.id)}>
+            <Button
+              className="h-11 flex-1 rounded-full"
+              onClick={() => onBuyProduct({ dealerId: entry.id, shopName: name })}
+            >
+              <Package className="size-4" aria-hidden />
+              {t('orders.buy.title')}
+            </Button>
+            <Button
+              variant="outline"
+              className="h-11 flex-1 rounded-full"
+              onClick={() => onOpenChat(entry.id)}
+            >
               <MessageCircle className="size-4" aria-hidden />
               {t('dealer.page.message')}
             </Button>
-            {phone ? (
-              <a
-                href={`tel:${phone.replace(/\s/g, '')}`}
-                className="inline-flex h-11 shrink-0 items-center gap-2 rounded-full border border-border bg-card px-4 text-body font-medium"
-              >
-                <Phone className="size-4" aria-hidden />
-                {t('dealer.page.call')}
-              </a>
-            ) : null}
           </div>
 
           <div className="mt-3">{visitCard}</div>
@@ -500,7 +504,10 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
             {products.data.map((product) => {
               const openable = product.canonicalProductId !== null;
               return (
-                <li key={product.id}>
+                <li
+                  key={product.id}
+                  className="overflow-hidden rounded-lg border border-border bg-card"
+                >
                   <button
                     type="button"
                     disabled={!openable}
@@ -512,9 +519,7 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
                           })
                         : undefined
                     }
-                    className={`w-full overflow-hidden rounded-lg border border-border bg-card text-start ${
-                      openable ? '' : 'opacity-70'
-                    }`}
+                    className={`w-full text-start ${openable ? '' : 'opacity-70'}`}
                   >
                     <span className="relative block aspect-square w-full overflow-hidden bg-brand-soft">
                       {product.imageUrl ? (
@@ -558,6 +563,17 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
                       </span>
                     </span>
                   </button>
+                  <div className="px-2.5 pb-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onBuyProduct({ dealerId: entry.id, shopName: name, productId: product.id })
+                      }
+                      className="h-8 w-full rounded-full bg-brand-soft text-caption font-medium text-brand"
+                    >
+                      {t('orders.buy.title')}
+                    </button>
+                  </div>
                 </li>
               );
             })}

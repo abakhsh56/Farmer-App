@@ -60,6 +60,22 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { LiveUpdate } from '@capawesome/capacitor-live-update';
 
+/**
+ * What the app knows about the channel right now.
+ *
+ * `ready` is the state a farmer can act on: the bundle is downloaded, verified and
+ * staged, and the only thing left is a reload. It is deliberately not applied on
+ * its own — a reload at an arbitrary moment can interrupt a half-written order or
+ * a voice note that has not been sent yet. `AppUpdateNotice` is what turns this
+ * state into the question the farmer answers.
+ */
+export type LiveUpdateState =
+  | { status: 'idle' }
+  | { status: 'checking' }
+  | { status: 'downloading'; bundleId: string }
+  | { status: 'ready'; bundleId: string }
+  | { status: 'failed' };
+
 /** Written by `scripts/ota-publish.mjs` next to the zip it describes. */
 type Manifest = {
   bundleId: string;
@@ -170,14 +186,23 @@ async function check(base: string): Promise<boolean> {
   const manifest = await readManifest(`${base}/${MANIFEST_FILE}?v=${Date.now()}`);
   if (!manifest) return false;
 
-  // Already running it, or already staged it. The second case only needs the
-  // reload that a previous attempt did not reach (the app was killed first).
-  if (current.bundleId === manifest.bundleId) return true;
-  if (next.bundleId === manifest.bundleId) {
-    console.info(`liveUpdate: ${manifest.bundleId} is already staged — reloading`);
-    await LiveUpdate.reload();
+  // Already running it.
+  if (current.bundleId === manifest.bundleId) {
+    publish({ status: 'idle' });
     return true;
   }
+  /*
+   * Already staged by an earlier attempt that never reloaded — the farmer tapped
+   * "Later", or the app was killed before the prompt was answered. The bundle is
+   * on this phone, so the only remaining step is theirs.
+   */
+  if (next.bundleId === manifest.bundleId) {
+    console.info(`liveUpdate: ${manifest.bundleId} is staged — waiting for the farmer`);
+    publish({ status: 'ready', bundleId: manifest.bundleId });
+    return true;
+  }
+
+  publish({ status: 'downloading', bundleId: manifest.bundleId });
 
   console.info(
     `liveUpdate: downloading ${manifest.bundleId} (running ${current.bundleId ?? 'the bundled build'})`,
@@ -205,8 +230,69 @@ async function check(base: string): Promise<boolean> {
   }
 
   await LiveUpdate.setNextBundle({ bundleId: manifest.bundleId });
-  await LiveUpdate.reload();
+  /*
+   * Staged, not applied. The reload is the farmer's decision: an update that
+   * restarts the app under a half-typed order is a bug report, not a fix. If they
+   * never answer, the plugin boots the staged bundle on the next cold start.
+   */
+  publish({ status: 'ready', bundleId: manifest.bundleId });
   return true;
+}
+
+/**
+ * Who is listening, and what they were last told.
+ *
+ * Module scope for the same reason as the timers below: the app is one WebView,
+ * and a screen remounting is not a reason to forget that an update is waiting.
+ */
+type LiveUpdateListener = (state: LiveUpdateState) => void;
+
+let state: LiveUpdateState = { status: 'idle' };
+const listeners = new Set<LiveUpdateListener>();
+
+function publish(next: LiveUpdateState): void {
+  state = next;
+  for (const listener of listeners) {
+    try {
+      listener(state);
+    } catch {
+      // A broken listener must not stop the check that produced the state.
+    }
+  }
+}
+
+/** The current state, for a component that mounts after the check finished. */
+export function getLiveUpdateState(): LiveUpdateState {
+  return state;
+}
+
+/**
+ * Subscribes to the channel's state and immediately receives the current one, so
+ * a notice mounted after a background check still knows an update is waiting.
+ */
+export function subscribeLiveUpdate(listener: LiveUpdateListener): () => void {
+  listeners.add(listener);
+  listener(state);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/**
+ * Applies a staged bundle now.
+ *
+ * A reload is the only way the plugin can swap the web layer, so this is the one
+ * moment the app restarts itself — and it happens only because the farmer pressed
+ * the button that says so.
+ */
+export async function applyLiveUpdate(): Promise<void> {
+  try {
+    await LiveUpdate.reload();
+  } catch (failure) {
+    /* The app did not restart. The staged bundle is still there, so the notice
+       stays on screen and the farmer can try again or let the next launch apply it. */
+    console.warn('liveUpdate: reload failed', failure);
+  }
 }
 
 /**
@@ -249,13 +335,18 @@ async function checkWhenDue(base: string, forced = false): Promise<void> {
   if (!forced && lastCheckAt !== 0 && Date.now() - lastCheckAt < RECHECK_AFTER_MS) return;
 
   checking = true;
+  publish({ status: 'checking' });
   try {
     const settled = await check(base);
-    if (!settled) scheduleRetry(base);
+    if (!settled) {
+      publish({ status: 'failed' });
+      scheduleRetry(base);
+    }
   } catch (failure) {
     // Offline, a manifest that is not there yet, or a download that was cut off.
     // The shipped bundle keeps running, and the read is tried again shortly.
     console.warn('liveUpdate: check failed, will retry', failure);
+    publish({ status: 'failed' });
     scheduleRetry(base);
   } finally {
     checking = false;

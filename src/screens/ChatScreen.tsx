@@ -21,12 +21,14 @@ import { useChat } from '@/chat/ChatProvider';
 import { ShopDetailSheet, type ShopDetail } from '@/shop/ShopDetailSheet';
 import { THREAD_META, type ChatMessage } from '@/data/chat';
 import { dealerNameKey } from '@/data/dealers';
+import { formatDealerPhone } from '@/lib/phone';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { initialsOf } from '@/lib/initials';
 import { useSession } from '@/session/SessionProvider';
 import { useShopApi } from '@/shop/ShopApiProvider';
 import { ChatRequestCards } from '@/shop/ChatRequestCards';
+import { OrderCards } from '@/orders/OrderWidgets';
 import { ShopConnectSheet, ShopRequestSheet } from '@/shop/ShopRequestSheet';
 import { PhotoBubble } from '@/chat/PhotoBubble';
 import { IMAGE_TARGET_BYTES, compressImage } from '@/chat/compressImage';
@@ -56,6 +58,16 @@ type Props = {
    * at the moment of the tap, so it passes it along.
    */
   dealerNames?: Record<string, string>;
+  /**
+   * The numbers those rows showed, by id.
+   *
+   * A conversation is headed the moment it is opened, and the shop network has not
+   * answered for it yet; the row the farmer tapped already had the number, so it
+   * comes along exactly as the name does.
+   */
+  dealerPhones?: Record<string, string>;
+  /** Opens Buy Product for this conversation's shop. */
+  onBuyProduct?: (shopId: string, shopName: string) => void;
 };
 
 /**
@@ -70,7 +82,13 @@ type Props = {
  * *and* the clearing of the box, so a farmer who signs in mid-message does not
  * come back to the same words still sitting there.
  */
-export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props) {
+export function ChatScreen({
+  onBrowseDealers,
+  onOpenDealer,
+  dealerNames,
+  dealerPhones,
+  onBuyProduct,
+}: Props) {
   const { t } = useLocale();
   const { requestIdentity } = useSession();
   const chat = useChat();
@@ -92,7 +110,7 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
    * its name when the farmer moved. The thread, the platform's own shop list and
    * the credential are all account facts and all available anywhere.
    */
-  const [sheet, setSheet] = useState<null | 'credit' | 'visit'>(null);
+  const [sheet, setSheet] = useState<null | 'visit'>(null);
   /* The shop page behind the name in the header. */
   const [shopInfo, setShopInfo] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -265,16 +283,34 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
   }, [chat.live, chat.openThreadKey, pendingNotices]);
 
   const activeConversation = chat.conversations.find((row) => row.dealerId === liveDealerId);
-  const activeShopDetail: ShopDetail = shop.shops.find(
-    (row) => row.shopId === liveDealerId,
-  ) ?? {
-    name: activeConversation?.name ?? nameFor(liveDealerId ?? ''),
-    city: null,
-    locationLabel: null,
-    phone: activeConversation?.phone ?? shop.thread?.shopPhone ?? null,
-    logoUrl: null,
-    isLinked: true,
-  };
+  const tappedPhone = (liveDealerId ? dealerPhones?.[liveDealerId] : null) ?? null;
+  const listedShop = shop.shops.find((row) => row.shopId === liveDealerId) ?? null;
+  /*
+   * The shop shown above the conversation.
+   *
+   * A directory entry with no number is not the last word on the number: the
+   * conversation and the thread carry the same shop's line, and the header used
+   * to stop at the directory — so a shop that published its phone only when the
+   * thread was opened showed a number in the list and "usually replies" in the
+   * conversation the farmer had just come from.
+   */
+  const activeShopDetail: ShopDetail = listedShop
+    ? {
+        ...listedShop,
+        phone:
+          listedShop.phone ??
+          activeConversation?.phone ??
+          shop.thread?.shopPhone ??
+          tappedPhone,
+      }
+    : {
+        name: activeConversation?.name ?? nameFor(liveDealerId ?? ''),
+        city: null,
+        locationLabel: null,
+        phone: activeConversation?.phone ?? shop.thread?.shopPhone ?? tappedPhone,
+        logoUrl: null,
+        isLinked: true,
+      };
 
   const list = chat.conversations;
 
@@ -474,18 +510,18 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
             aria-label={t('dealer.detail.title')}
           >
             <span className="block truncate text-subheading">{nameFor(dealerId)}</span>
-            {activeShopDetail.phone ? (
+            {/* The number is the only second line. A shop that has not published
+                one has no line here — the old "usually replies" sentence was a
+                guess dressed as a fact, and the farmer asked for the real number
+                or nothing. */}
+            {formatDealerPhone(activeShopDetail.phone) ? (
               <span
                 dir="ltr"
                 className="block truncate text-caption tabular-nums text-muted-foreground"
               >
-                {activeShopDetail.phone}
+                {formatDealerPhone(activeShopDetail.phone)}
               </span>
-            ) : (
-              <span className="block truncate text-caption text-muted-foreground">
-                {t('chat.repliesIn')}
-              </span>
-            )}
+            ) : null}
           </button>
           {/* The chevron is the affordance: the name opens the shop's page. */}
           <ChevronRight className="size-5 shrink-0 text-muted-foreground rtl:rotate-180" aria-hidden />
@@ -534,9 +570,9 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
                 variant="outline"
                 size="sm"
                 className="h-9 flex-1 rounded-full"
-                onClick={() => setSheet('credit')}
+                onClick={() => onBuyProduct?.(dealerId, nameFor(dealerId))}
               >
-                {t('shop.request.credit')}
+                {t('shop.request.buy')}
               </Button>
               <Button
                 variant="outline"
@@ -655,6 +691,10 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
             request the shop had answered simply disappeared from the thread.
           */}
           {chat.live ? <ChatRequestCards shopId={dealerId} /> : null}
+          {/* The orders placed with this shop, in the conversation they were
+              placed in. The dealer's answer is a card too, so a counteroffer is
+              answered where it can be read beside the request it changes. */}
+          {chat.live ? <OrderCards shopId={dealerId} /> : null}
         </div>
 
         {recorderMessage ? (
@@ -819,7 +859,7 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
           />
         ) : null}
 
-        {sheet ? <ShopRequestSheet mode={sheet} onClose={() => setSheet(null)} /> : null}
+        {sheet ? <ShopRequestSheet onClose={() => setSheet(null)} /> : null}
 
         {/* The way out of a conversation that cannot be written in yet. */}
         {connecting ? <ShopConnectSheet onClose={() => setConnecting(false)} /> : null}
@@ -937,7 +977,7 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
            reads as one list of conversations, not four unrelated objects. */
         <ul className="mt-2">
           {matches.map((conversation, index) => {
-            const { dealerId, phone, lastMessage, unread: unreadCount, lastAt } = conversation;
+            const { dealerId, lastMessage, unread: unreadCount, lastAt } = conversation;
             const meta = THREAD_META[dealerId];
             const name = conversation.name || nameFor(dealerId);
             const preview = previewOf(lastMessage, t);
@@ -970,14 +1010,6 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames }: Props
                       <span className="truncate text-body font-medium">{name}</span>
                       <ShieldCheck className="size-3.5 shrink-0 text-brand" aria-hidden />
                     </span>
-                    {/* The number the counter is reached on, from the shop's own
-                        record. It is how a farmer tells two branches of one business
-                        apart in a list of conversations. */}
-                    {phone ? (
-                      <span className="mt-0.5 block truncate text-caption tabular-nums text-muted-foreground">
-                        {phone}
-                      </span>
-                    ) : null}
                     <span
                       className={`mt-0.5 block truncate text-body-sm ${
                         unreadCount > 0 ? 'text-foreground' : 'text-muted-foreground'

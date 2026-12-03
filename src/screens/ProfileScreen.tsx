@@ -12,11 +12,13 @@ import {
   LogIn,
   MapPin,
   Pencil,
+  ReceiptText,
   Sprout,
   Store,
   SlidersHorizontal,
   SunMoon,
   ShieldCheck,
+  TrendingUp,
   type LucideIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -39,8 +41,10 @@ import type { Locale } from '@/i18n/catalog';
 import { formatMoney } from '@/i18n/format';
 import { initialsOf } from '@/lib/initials';
 import { configurationReport } from '@/services/config';
+import { locationStatus } from '@/services/permissions';
 import { useSyncHealth } from '@/services/persistence';
 import { useTheme, type Theme } from '@/theme/ThemeProvider';
+import { useOrders } from '@/orders/OrdersProvider';
 
 /**
  * Profile — who the farmer is, their farm at a glance, and everything that is
@@ -58,6 +62,8 @@ export function ProfileScreen({
   onOpenAlerts,
   onOpenReview,
   onOpenLocationSearch,
+  onOpenOrders,
+  onOpenCreditScore,
 }: {
   onBack: () => void;
   onOpenDealers: () => void;
@@ -65,11 +71,14 @@ export function ProfileScreen({
   onOpenAlerts: () => void;
   onOpenReview: () => void;
   onOpenLocationSearch: () => void;
+  onOpenOrders: () => void;
+  onOpenCreditScore: () => void;
 }) {
   const { t, locale, setLocale } = useLocale();
   const { theme, setTheme } = useTheme();
   const { account, signOut, prompt } = useSession();
   const credit = useCredit();
+  const orders = useOrders();
   const insights = useInsights();
   const location = useLocation();
 
@@ -251,7 +260,28 @@ export function ProfileScreen({
                 : t('credit.home.none')
           }
           valueTone={outstanding > 0 ? 'text-amber-600 dark:text-amber-100' : 'text-muted-foreground'}
-          onClick={guest ? () => prompt('session.why.credit') : undefined}
+          onClick={guest ? () => prompt('session.why.credit') : () => credit.open()}
+        />
+        {/* The two records a farmer asks about after a purchase: what he ordered,
+            and the score a dealer sees when he asks for credit. */}
+        <Row
+          icon={ReceiptText}
+          label={t('orders.title')}
+          value={guest ? undefined : String(orders.data.orders.length)}
+          onClick={guest ? () => prompt('session.why.credit') : onOpenOrders}
+        />
+        <Row
+          icon={TrendingUp}
+          label={t('orders.score.title')}
+          value={
+            guest
+              ? undefined
+              : orders.score.value === null
+                ? t('orders.score.building')
+                : String(orders.score.value)
+          }
+          valueTone={orders.score.value === null ? 'text-muted-foreground' : 'text-brand'}
+          onClick={guest ? () => prompt('session.why.credit') : onOpenCreditScore}
         />
         <Row
           icon={Store}
@@ -525,14 +555,26 @@ function LocationSheet({
   const location = useLocation();
   const [locating, setLocating] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [blocked, setBlocked] = useState(false);
 
-  const detect = () => {
-    if (!('geolocation' in navigator)) {
+  const detect = async () => {
+    setLocating(true);
+    setFailed(false);
+    setBlocked(false);
+
+    /*
+     * Checked on the press. A permission the farmer refused earlier cannot be
+     * prompted again from inside the app, so asking the phone first is what turns
+     * an eight-second silence into the sentence that says where to allow it.
+     */
+    const permission = await locationStatus();
+    if (permission === 'denied' || permission === 'unsupported') {
+      setLocating(false);
+      setBlocked(permission === 'denied');
       setFailed(true);
       return;
     }
-    setLocating(true);
-    setFailed(false);
+
     navigator.geolocation.getCurrentPosition(
       (position) => {
         void location
@@ -565,10 +607,11 @@ function LocationSheet({
           <p className="text-body-sm text-muted-foreground">{t('profile.locationHint')}</p>
 
           {/* A refused permission and an unavailable location are one sentence:
-              the farmer's next move is the same either way — search for it. */}
+              the farmer's next move is the same either way — search for it. The
+              blocked one names the setting, because that is a fix they can make. */}
           {failed ? (
             <p className="text-body-sm text-red-700 dark:text-red-100">
-              {t('location.detectFailed')}
+              {t(blocked ? 'permission.locationDenied' : 'location.detectFailed')}
             </p>
           ) : null}
 

@@ -71,6 +71,36 @@ export function classifyFailure(status: number, body: unknown): ShopApiFailure {
 const RPC_PREFIX = '/rest/v1/rpc/';
 
 /**
+ * How long to wait before the one allowed retry.
+ *
+ * Long enough for a cold function to finish waking, short enough that a farmer
+ * pressing a shop still sees the thread open rather than a spinner that ends in
+ * an error.
+ */
+const TRANSIENT_RETRY_MS = 500;
+
+/**
+ * The calls that may be retried, and why only some are.
+ *
+ * A first call to a cold shop backend can answer `500 canceling statement due to
+ * statement timeout` and then work on the very next attempt — measured on the
+ * staging shop project, where the first `farmer_api_start` after a quiet period
+ * failed that way and three retries after it answered in under a second each.
+ * That single transient failure used to surface as "the shop could not be
+ * reached", which reads as a broken connection and is the one thing a farmer
+ * cannot act on.
+ *
+ * Only calls that are safe to repeat are retried. `farmer_api_send_message` is
+ * not among them: repeating a write that may already have landed would post the
+ * same message twice.
+ */
+export type ShopCallOptions = { retryTransient?: boolean };
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
  * One call, with the shared headers.
  *
  * Kept generic and exported so a test can exercise the contract against a real
@@ -81,30 +111,45 @@ export async function callShopRpc<T>(
   name: string,
   params: Record<string, unknown>,
   config: ShopApiConfig = serviceConfig.shopApi,
+  options: ShopCallOptions = {},
 ): Promise<ShopApiResult<T>> {
   if (!config.configured || !config.url || !config.key) {
     return failure('unconfigured', 'The shop backend is not configured in this build.');
   }
 
   const endpoint = `${config.url.replace(/\/+$/, '')}${RPC_PREFIX}${name}`;
+  const attempts = options.retryTransient ? 2 : 1;
 
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        // Both headers carry the same public key: `apikey` is what PostgREST
-        // reads, and `Authorization` is what the gateway in front of it reads.
-        apikey: config.key,
-        Authorization: `Bearer ${config.key}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify(params),
-    });
-  } catch {
-    return failure('unavailable', 'The shop could not be reached.');
+  let response: Response | null = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (attempt > 0) await sleep(TRANSIENT_RETRY_MS);
+
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          // Both headers carry the same public key: `apikey` is what PostgREST
+          // reads, and `Authorization` is what the gateway in front of it reads.
+          apikey: config.key,
+          Authorization: `Bearer ${config.key}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(params),
+      });
+    } catch {
+      response = null;
+      /* A dropped connection on the first try is retried for the same reason a
+         500 is: the next attempt is what a farmer would do anyway. */
+      if (attempt + 1 < attempts) continue;
+      return failure('unavailable', 'The shop could not be reached.');
+    }
+
+    if (response.status >= 500 && attempt + 1 < attempts) continue;
+    break;
   }
+
+  if (!response) return failure('unavailable', 'The shop could not be reached.');
 
   const text = await response.text().catch(() => '');
   let parsed: unknown = null;
@@ -129,7 +174,9 @@ export async function callShopRpc<T>(
 
 /** The farmer and the shop he is connected to. Also the credential's health check. */
 export function farmerMe(token: string) {
-  return callShopRpc<unknown>('farmer_api_me', { p_token: token });
+  return callShopRpc<unknown>('farmer_api_me', { p_token: token }, serviceConfig.shopApi, {
+    retryTransient: true,
+  });
 }
 
 /**
@@ -185,7 +232,9 @@ export function farmerJoinShop(
  * listing is what answers "what does it sell", not "is it there".
  */
 export function farmerShops(token: string) {
-  return callShopRpc<unknown>('farmer_api_shops', { p_token: token });
+  return callShopRpc<unknown>('farmer_api_shops', { p_token: token }, serviceConfig.shopApi, {
+    retryTransient: true,
+  });
 }
 
 /**
@@ -204,7 +253,12 @@ export function farmerShops(token: string) {
  * what a farmer connected to exactly one shop has.
  */
 export function farmerThread(token: string, shopId: string | null = null) {
-  return callShopRpc<unknown>('farmer_api_thread', { p_token: token, p_shop_id: shopId });
+  return callShopRpc<unknown>(
+    'farmer_api_thread',
+    { p_token: token, p_shop_id: shopId },
+    serviceConfig.shopApi,
+    { retryTransient: true },
+  );
 }
 
 export function farmerSendMessage(token: string, body: string, shopId: string | null = null) {
@@ -224,7 +278,12 @@ export function farmerSendMessage(token: string, body: string, shopId: string | 
  * conversation.
  */
 export function farmerContactShop(token: string, shopId: string) {
-  return callShopRpc<unknown>('farmer_api_contact_shop', { p_token: token, p_shop_id: shopId });
+  return callShopRpc<unknown>(
+    'farmer_api_contact_shop',
+    { p_token: token, p_shop_id: shopId },
+    serviceConfig.shopApi,
+    { retryTransient: true },
+  );
 }
 
 /**
@@ -248,6 +307,7 @@ export function farmerStart(
     'farmer_api_start',
     { p_phone: identity.phone, p_name: identity.name, p_village: identity.village ?? null },
     config,
+    { retryTransient: true },
   );
 }
 

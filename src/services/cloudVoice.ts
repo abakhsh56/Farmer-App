@@ -184,6 +184,19 @@ export function warmUrduVoice(text: string): void {
   void fetchPart(first).catch(() => undefined);
 }
 
+/**
+ * Makes the whole reading before anyone presses play.
+ *
+ * The app can now start this when a screen opens and when an answer arrives, so a
+ * press is a playback rather than a request. The parts are kept in the session
+ * cache, so the playback path finds every sentence already made. Failures stay
+ * silent: the press itself reports what went wrong.
+ */
+export function prewarmUrduVoice(text: string): void {
+  if (!text) return;
+  void synthesiseUrduSpeech(text, () => undefined).catch(() => undefined);
+}
+
 /** Forgets the session's cached parts. Used by tests and after a language switch. */
 export function clearVoiceCache(): void {
   parts.clear();

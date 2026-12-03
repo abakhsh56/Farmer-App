@@ -33,10 +33,17 @@ import { AssistantScreen } from '@/screens/AssistantScreen';
 import { ScanScreen } from '@/screens/ScanScreen';
 import { DealerDetailScreen } from '@/screens/DealerDetailScreen';
 import { ProductDetailScreen } from '@/screens/ProductDetailScreen';
+import { BuyProductScreen, type BuyProductTarget } from '@/screens/BuyProductScreen';
+import { CreditScoreScreen } from '@/screens/CreditScoreScreen';
+import { OrdersScreen } from '@/screens/OrdersScreen';
+import { ChooseDealerScreen } from '@/screens/ChooseDealerScreen';
 import { WeatherScreen } from '@/screens/WeatherScreen';
 import { NotificationsScreen } from '@/screens/NotificationsScreen';
+import { AppUpdateNotice } from '@/components/AppUpdateNotice';
 import { ShopJoinDialog } from '@/shop/ShopJoinDialog';
 import { ShopApiProvider, useShopApi } from '@/shop/ShopApiProvider';
+import { OrdersProvider } from '@/orders/OrdersProvider';
+import type { Order } from '@/orders/store';
 import { useShopJoin } from '@/shop/useShopJoin';
 import { useShopPush } from '@/shop/useShopPush';
 
@@ -68,6 +75,14 @@ type View =
   | 'locationSearch'
   | 'search'
   | 'weather'
+  /* The purchase record and the score dealers see. Pushed, like Profile: both are
+     account records rather than a sixth daily tab. */
+  | 'orders'
+  | 'creditScore'
+  /* Buy Product, opened from a shop, a product, an order or a chat. */
+  | 'buyProduct'
+  /* The shop picker that starts a purchase from Home. */
+  | 'chooseDealer'
   /*
    * The camera flow, pushed rather than tabbed.
    *
@@ -150,6 +165,10 @@ export function App({ services }: { services?: Services } = {}) {
                       another tab the way every other store does.
                     */}
                     <ShopApiProvider>
+                    {/* Orders sit inside the shop because one of their two halves
+                        is the shop's own answer: the provider reads the dealer's
+                        credit row and folds it back into the farmer's order. */}
+                    <OrdersProvider>
                     {/* Conversations, same idea: one chat document, opened from
                         wherever the farmer happens to be standing. */}
                     <ChatProvider>
@@ -172,6 +191,7 @@ export function App({ services }: { services?: Services } = {}) {
                         </AiCreditsProvider>
                       </SpeechProvider>
                     </ChatProvider>
+                    </OrdersProvider>
                     </ShopApiProvider>
                     <Toaster position="top-center" />
                   </CommunityProvider>
@@ -211,6 +231,9 @@ function Shell() {
    * them is unmounted while they are open.
    */
   const [shopSection, setShopSection] = useState<'products' | 'dealers'>('dealers');
+  /* Where Buy Product returns to, and what it is buying. */
+  const [buyTarget, setBuyTarget] = useState<BuyProductTarget | null>(null);
+  const [buyReturn, setBuyReturn] = useState<View>('tabs');
   /*
    * The detail trail: the shop or product currently open, and everything it was
    * reached through. Back pops one entry, so shop → product → shop → Back lands
@@ -255,36 +278,107 @@ function Shell() {
    * walks the app's own stack instead: close the open detail, leave the pushed
    * screen, close the conversation, return to Home, and only then leave the app.
    */
-  const backRef = useRef<() => void>(() => undefined);
+  const backRef = useRef<() => boolean>(() => false);
+  /*
+   * Returns whether the app used the press. That answer is what lets the browser
+   * path tell "I went back a screen" from "this is the first screen", where Back
+   * should leave the site rather than trap the farmer in it.
+   */
   backRef.current = () => {
+    if (view === 'buyProduct') {
+      setView(buyReturn);
+      return true;
+    }
+    if (view === 'orders' || view === 'creditScore') {
+      setView('profile');
+      return true;
+    }
+    if (view === 'chooseDealer') {
+      setView('tabs');
+      return true;
+    }
     if (details.length > 0) {
       setDetails((stack) => stack.slice(0, -1));
-      return;
+      return true;
     }
     if (view !== 'tabs') {
       setView('tabs');
-      return;
+      return true;
     }
     if (tab === 'chat' && chat.openThreadKey !== null) {
       chat.closeThread();
-      return;
+      return true;
     }
     if (tab !== 'home') {
       setTab('home');
-      return;
+      return true;
     }
-    void import('@capacitor/app').then(({ App }) => App.exitApp());
+    if (Capacitor.isNativePlatform()) {
+      void import('@capacitor/app')
+        .then(({ App }) => App.exitApp())
+        .catch(() => undefined);
+      return true;
+    }
+    return false;
   };
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     let remove: (() => void) | undefined;
-    void import('@capacitor/app').then(({ App }) =>
-      App.addListener('backButton', () => backRef.current()).then((listener) => {
-        remove = () => void listener.remove();
-      }),
-    );
-    return () => remove?.();
+    let cancelled = false;
+
+    void import('@capacitor/app')
+      .then(({ App }) =>
+        App.addListener('backButton', () => backRef.current()).then((listener) => {
+          /*
+           * React may have unmounted this effect while the import was in flight
+           * (the development build mounts twice). Without this check the first
+           * listener is never removed and one press navigates twice — which reads
+           * as "Back does nothing" because the app skips the screen it was on.
+           */
+          if (cancelled) {
+            void listener.remove();
+            return;
+          }
+          remove = () => void listener.remove();
+        }),
+      )
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+      remove?.();
+    };
+  }, []);
+
+  /*
+   * Back for the browser, the installed PWA and the Android WebView itself.
+   *
+   * The native listener above covers Android's hardware Back only when the shell
+   * reports a listener; when it does not, the plugin falls back to
+   * `webView.canGoBack()`. This app never pushes history entries, so that answer
+   * was always "no" and the press vanished — the reported bug. One sentinel entry
+   * gives the WebView somewhere to go, and `popstate` then runs the same stack walk
+   * the hardware button does. After a press the sentinel is put back, so Back keeps
+   * working screen after screen instead of escaping the app on the second press.
+   */
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history?.pushState) return;
+
+    const sentinelState = { farmerApp: true };
+    const ensureSentinel = () => {
+      const current = window.history.state as { farmerApp?: boolean } | null;
+      if (current?.farmerApp === true) return;
+      window.history.pushState(sentinelState, '');
+    };
+
+    ensureSentinel();
+    const onPopState = () => {
+      if (backRef.current()) ensureSentinel();
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   /* The bell's sheet asks for the full list; the shell is what can open a screen. */
@@ -305,10 +399,17 @@ function Shell() {
    * of the session, in memory only: a name is a label, not a conversation.
    */
   const [threadNames, setThreadNames] = useState<Record<string, string>>({});
-  const openThread = (dealerId: string, name?: string) => {
+  /* The same for the counter's number: the row that was tapped showed it. */
+  const [threadPhones, setThreadPhones] = useState<Record<string, string>>({});
+  const openThread = (dealerId: string, name?: string, phone?: string | null) => {
     if (name) {
       setThreadNames((current) =>
         current[dealerId] === name ? current : { ...current, [dealerId]: name },
+      );
+    }
+    if (phone) {
+      setThreadPhones((current) =>
+        current[dealerId] === phone ? current : { ...current, [dealerId]: phone },
       );
     }
     /*
@@ -348,6 +449,35 @@ function Shell() {
 
   /** One step back along the trail; the list itself when it runs out. */
   const closeDetail = () => setDetails((stack) => stack.slice(0, -1));
+
+  /**
+   * Opens Buy Product from wherever the farmer found it.
+   *
+   * The return view is recorded rather than inferred: the same screen is reached
+   * from Orders (which must still be there on Back), from a shop or product page
+   * (the detail trail is kept underneath), and from a conversation.
+   */
+  const openBuy = (target: BuyProductTarget, from: View) => {
+    setBuyTarget(target);
+    setBuyReturn(from);
+    setView('buyProduct');
+  };
+
+  const buyAgain = (order: Order) =>
+    openBuy(
+      {
+        dealerId: order.shopId,
+        shopName: order.shopName,
+        initialLines: order.lines,
+      },
+      'orders',
+    );
+
+  const editOrder = (order: Order) =>
+    openBuy(
+      { dealerId: order.shopId, shopName: order.shopName, editOrderId: order.id },
+      'orders',
+    );
 
   /*
    * First run, or the app. Not both.
@@ -392,6 +522,48 @@ function Shell() {
             onOpenReview={() => setView('review')}
             onOpenLocationSearch={() => {
               setLocationReturn('profile');
+              setView('locationSearch');
+            }}
+            onOpenOrders={() => setView('orders')}
+            onOpenCreditScore={() => setView('creditScore')}
+          />
+        ) : null}
+
+        {view === 'orders' ? (
+          <OrdersScreen
+            onBack={() => setView('profile')}
+            onOpenScore={() => setView('creditScore')}
+            onBuyAgain={buyAgain}
+            onEdit={editOrder}
+          />
+        ) : null}
+
+        {view === 'creditScore' ? (
+          <CreditScoreScreen
+            onBack={() => setView('profile')}
+            onOpenOrders={() => setView('orders')}
+          />
+        ) : null}
+
+        {view === 'buyProduct' && buyTarget ? (
+          <BuyProductScreen
+            target={buyTarget}
+            onBack={() => setView(buyReturn)}
+            onDone={() => {
+              setBuyTarget(null);
+              setView('orders');
+            }}
+          />
+        ) : null}
+
+        {view === 'chooseDealer' ? (
+          <ChooseDealerScreen
+            onBack={() => setView('tabs')}
+            onSelect={(dealerId, shopName) =>
+              openBuy({ dealerId, shopName }, 'chooseDealer')
+            }
+            onSetLocation={() => {
+              setLocationReturn('chooseDealer');
               setView('locationSearch');
             }}
           />
@@ -480,13 +652,16 @@ function Shell() {
         {/* Whatever is on top of the detail trail: a shop in full, or one
             product with its catalogue entry above and the shops that list it
             below. Both read the services rather than a list held in a screen. */}
-        {detail !== null ? (
+        {detail !== null && view !== 'buyProduct' ? (
           detail.kind === 'dealer' ? (
             <DealerDetailScreen
               dealerId={detail.dealerId}
               onBack={closeDetail}
               onOpenChat={openThread}
               onOpenProduct={openProduct}
+              onBuyProduct={({ dealerId, shopName }) =>
+                openBuy({ dealerId, shopName }, 'tabs')
+              }
             />
           ) : (
             <ProductDetailScreen
@@ -495,6 +670,9 @@ function Shell() {
               onBack={closeDetail}
               onOpenDealer={openDealer}
               onOpenChat={openThread}
+              onBuyProduct={({ dealerId, shopName, productId }) =>
+                openBuy({ dealerId, shopName, initialProductId: productId ?? null }, 'tabs')
+              }
             />
           )
         ) : null}
@@ -510,6 +688,7 @@ function Shell() {
             }}
             onOpenCommunity={() => setTab('community')}
             onOpenChat={openThread}
+            onChooseDealer={() => setView('chooseDealer')}
           />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'dealers' ? (
@@ -517,8 +696,8 @@ function Shell() {
             section={shopSection}
             onSectionChange={setShopSection}
             onOpenChat={openThread}
-            onOpenShopChat={(shopId, name) => {
-              openThread(shopId, name);
+            onOpenShopChat={(shopId, name, phone) => {
+              openThread(shopId, name, phone);
               setTab('chat');
             }}
             onOpenSearch={() => setView('search')}
@@ -538,10 +717,16 @@ function Shell() {
             onBrowseDealers={() => setTab('dealers')}
             onOpenDealer={openDealer}
             dealerNames={threadNames}
+            dealerPhones={threadPhones}
+            onBuyProduct={(shopId, shopName) => openBuy({ dealerId: shopId, shopName }, 'tabs')}
           />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'community' ? <CommunityScreen /> : null}
       </main>
+
+      {/* A downloaded update waits here until the farmer says yes: see
+          `AppUpdateNotice` and `services/liveUpdate.ts`. */}
+      <AppUpdateNotice />
 
       {/* Over the tabs, under nothing: a join is a single question and the app
           stays where it was once it is answered. */}

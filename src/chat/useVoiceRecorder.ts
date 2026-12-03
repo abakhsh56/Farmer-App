@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MEDIA_LIMITS, chooseVoiceMimeType } from '@/shop/api/media';
+import { ensureMicrophone } from '@/services/permissions';
 
 /**
  * The microphone, for a voice message rather than a transcript.
@@ -65,6 +66,18 @@ export function useVoiceRecorder({ maxDurationMs = MEDIA_LIMITS.maxVoiceDuration
       typeof window.MediaRecorder === 'undefined'
     ) {
       setFailure('unavailable');
+      return;
+    }
+
+    /*
+     * Checked on the press, not on launch: the phone is asked for its microphone
+     * when a note is about to be recorded, which is the only moment the request
+     * makes sense to the farmer. A refusal is reported as `denied` so the bar can
+     * say where to allow it rather than silently doing nothing.
+     */
+    const microphone = await ensureMicrophone();
+    if (microphone.status !== 'granted') {
+      setFailure(microphone.status === 'denied' ? 'denied' : 'unavailable');
       return;
     }
 
