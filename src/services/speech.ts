@@ -193,6 +193,65 @@ let voiceToken = 0;
 /** Object URLs handed to the element and not yet freed — one per part unplayed. */
 let voiceUrls: string[] = [];
 
+/**
+ * A quarter-second of silence, played inside the press.
+ *
+ * The app's Urdu voice is fetched before it can be heard, and a WebView refuses
+ * `play()` once the press that authorised it has finished — the button looked
+ * pressed and the farmer heard nothing. Playing a silent clip synchronously in
+ * the handler unlocks this one element for the rest of the press, so the real
+ * audio that arrives a moment later is allowed to start.
+ */
+let silentClipUrl: string | null = null;
+
+/** A short, genuinely silent WAV, made once on this device. */
+function silentClip(): string {
+  if (silentClipUrl) return silentClipUrl;
+  const rate = 8000;
+  const samples = 400;
+  const buffer = new ArrayBuffer(44 + samples);
+  const view = new DataView(buffer);
+  const ascii = (offset: number, text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      view.setUint8(offset + index, text.charCodeAt(index));
+    }
+  };
+  ascii(0, 'RIFF');
+  view.setUint32(4, 36 + samples, true);
+  ascii(8, 'WAVE');
+  ascii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  ascii(36, 'data');
+  view.setUint32(40, samples, true);
+  /* 8-bit PCM is unsigned: half-scale is silence, zero would be a click. */
+  for (let index = 0; index < samples; index += 1) view.setUint8(44 + index, 128);
+  silentClipUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+  return silentClipUrl;
+}
+
+/** Unlocks the shared audio element while a finger is still on the control. */
+export function primeSpeechPlayback(): void {
+  if (typeof window === 'undefined' || typeof window.Audio === 'undefined') return;
+  const element = (voicePlayer ??= new window.Audio());
+  element.muted = true;
+  element.src = silentClip();
+  void element.play().then(
+    () => {
+      element.muted = false;
+    },
+    () => {
+      /* The press reports its own failure; this unlock is best effort. */
+      element.muted = false;
+    },
+  );
+}
+
 function freeVoiceUrl(url: string): void {
   voiceUrls = voiceUrls.filter((pending) => pending !== url);
   /* Only an object URL is ours to revoke; a keyless part is a remote URL. */
@@ -367,7 +426,7 @@ export async function speakWithAppVoice(
  */
 export function warmAppVoice(text: string): void {
   void import('./cloudVoice')
-    .then((voice) => voice.warmUrduVoice(text))
+    .then((voice) => voice.prewarmUrduVoice(text))
     .catch(() => undefined);
 }
 

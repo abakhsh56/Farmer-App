@@ -207,7 +207,12 @@ type ShopApiValue = {
   discardMedia: (localId: string) => void;
   /** A fresh sixty-second link for one message's file, or `null` when it cannot be made. */
   resolveMediaUrl: (serverId: string | null | undefined) => Promise<string | null>;
-  askCredit: (amount: number, note: string | null) => Promise<boolean>;
+  /**
+   * Asks a shop for credit. The shop is named when the request belongs to a
+   * conversation other than the one currently on screen — which is every order
+   * placed from a product or a shop page.
+   */
+  askCredit: (amount: number, note: string | null, shopId?: string | null) => Promise<boolean>;
   askVisit: (purpose: string | null, window: string | null) => Promise<boolean>;
   answerOffer: (requestId: string, accept: boolean, note: string | null) => Promise<boolean>;
   refresh: () => Promise<void>;
@@ -1266,8 +1271,10 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       retryMedia,
       discardMedia,
       resolveMediaUrl,
-      askCredit: async (amount, note) =>
-        (await run((token) => farmerCreateCreditRequest(token, amount, note, activeShop.current))).ok,
+      askCredit: async (amount, note, shopId = null) =>
+        (await run((token) =>
+          farmerCreateCreditRequest(token, amount, note, shopId ?? activeShop.current),
+        )).ok,
       askVisit: async (purpose, window) =>
         (await run((token) => farmerRequestVisit(token, purpose, window, activeShop.current))).ok,
       answerOffer: async (requestId, accept, note) =>

@@ -130,7 +130,8 @@ describe('sending a request', () => {
   const sheet = () => within(screen.getByRole('dialog'));
 
   const openForm = async () => {
-    await userEvent.click(screen.getByRole('button', { name: 'Your shops and history' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Profile and settings' }));
+    await userEvent.click(await screen.findByRole('button', { name: /My Credit/ }));
     await userEvent.click(await sheet().findByRole('button', { name: 'Request credit' }));
   };
 

@@ -85,6 +85,12 @@ type Live = { kind: 'reply'; reply: AgentReply } | { kind: 'local'; verdict: Ver
  * the tab bar while it is up, so the way out has to be a named destination and not
  * the absence of one.
  */
+/** The words the speaker reads for one answer: the Urdu half, or the whole reply. */
+function spokenAnswer(turn: { text: string; detail?: string }): string {
+  const combined = [turn.text, turn.detail].filter(Boolean).join('. ');
+  return /english\s*:/i.test(turn.text) ? urduHalf(turn.text) : combined;
+}
+
 export function AssistantScreen({ onBack }: { onBack: () => void }) {
   const { t, locale } = useLocale();
   const credits = useAiCredits();
@@ -163,6 +169,16 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
     const element = thread.current;
     if (element) element.scrollTop = element.scrollHeight;
   }, [turns.length, thinking]);
+
+  /* An answer's voice is made as the answer appears, so pressing Listen starts
+     the sentence instead of fetching it. */
+  const latestAnswer = [...turns].reverse().find((turn) => turn.role === 'assistant');
+  const latestAnswerId = latestAnswer?.id;
+  const latestAnswerSpeech = latestAnswer ? spokenAnswer(latestAnswer) : '';
+  const warmVoice = speech.warm;
+  useEffect(() => {
+    if (latestAnswerSpeech) warmVoice(LOCALE_REGISTRY.ur.tag, latestAnswerSpeech);
+  }, [latestAnswerId, latestAnswerSpeech, warmVoice]);
 
   /** Everything the assistant may read, read from the live services at call time. */
   const deps = (): AgentDeps => ({
@@ -408,6 +424,7 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
     const answered = { id: turnId(), at: Date.now(), role: 'assistant' as const, ...summarise(outcome, t, locale) };
     live.current.set(answered.id, outcome);
     push(answered);
+    speech.warm(LOCALE_REGISTRY.ur.tag, spokenAnswer(answered));
     setThinking(false);
   };
 
@@ -539,10 +556,9 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
      * English words as Urdu sounds, which is the one thing worse than silence.
      * The numbers and source line are added only for a monolingual answer.
      */
-    const combined = [turn.text, turn.detail].filter(Boolean).join('. ');
     speech.speak({
       id: turn.id,
-      text: /english\s*:/i.test(turn.text) ? urduHalf(turn.text) : combined,
+      text: spokenAnswer(turn),
       /* The answer is always read in Urdu, whatever language the chrome uses. */
       lang: LOCALE_REGISTRY.ur.tag,
     });

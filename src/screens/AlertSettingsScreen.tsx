@@ -11,6 +11,12 @@ import {
   type AlertPreferenceCategory,
 } from '@/intelligence/alertPreferences';
 import { useAlertPreferences } from '@/intelligence/useAlertPreferences';
+import {
+  ensureNotifications,
+  notificationStatus,
+  notificationsSupported,
+  type PermissionStatus,
+} from '@/services/permissions';
 import { useOnline } from '@/services/persistence';
 import { useSession } from '@/session/SessionProvider';
 
@@ -191,6 +197,8 @@ export function AlertSettingsScreen({ onBack }: { onBack: () => void }) {
             </div>
           </section>
 
+          <PhoneNotificationsSection />
+
           <section className="mt-4 rounded-md border border-border bg-card p-4">
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0">
@@ -245,6 +253,97 @@ export function AlertSettingsScreen({ onBack }: { onBack: () => void }) {
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The phone's own notification permission.
+ *
+ * It is a section rather than a prompt on launch because that is the industry
+ * rule this app now follows: the system dialog appears when the farmer presses
+ * *Allow*, next to the sentence that says what it is for. The status is read when
+ * the screen opens, so a permission already granted — or already refused — is
+ * shown as what it is instead of being asked for again, which the platform would
+ * ignore anyway.
+ */
+function PhoneNotificationsSection() {
+  const { t } = useLocale();
+  /*
+   * A build that cannot post a phone notification — the website — knows that
+   * synchronously, so it never shows a loading state or asks the plugin. Only a
+   * native build waits for the platform's answer.
+   */
+  const [status, setStatus] = useState<PermissionStatus | null>(() =>
+    notificationsSupported() ? null : 'unsupported',
+  );
+  const [asking, setAsking] = useState(false);
+
+  useEffect(() => {
+    if (!notificationsSupported()) return;
+    let cancelled = false;
+    void notificationStatus().then((next) => {
+      if (!cancelled) setStatus(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const allow = async () => {
+    setAsking(true);
+    const result = await ensureNotifications();
+    setStatus(result.status);
+    setAsking(false);
+    if (result.status === 'granted') toast.success(t('permission.grantedToast'));
+    else if (result.status === 'denied') toast.error(t('permission.deniedToast'));
+  };
+
+  if (status === null) return null;
+
+  const granted = status === 'granted';
+  const blocked = status === 'denied';
+  const unsupported = status === 'unsupported';
+
+  return (
+    <section className="mt-4 rounded-md border border-border bg-card p-4">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-body font-medium">{t('permission.phone')}</p>
+          <p className="mt-1 text-body-sm leading-relaxed text-muted-foreground">
+            {unsupported
+              ? t('permission.phoneUnavailable')
+              : blocked
+                ? t('permission.phoneBlocked')
+                : granted
+                  ? t('permission.phoneOn')
+                  : t('permission.phoneHint')}
+          </p>
+        </div>
+        <span
+          aria-hidden
+          className={`mt-0.5 h-7 w-12 shrink-0 rounded-full border transition-colors ${
+            granted ? 'border-brand bg-brand' : 'border-border bg-muted'
+          }`}
+        >
+          <span
+            className={`mt-0.5 block size-5 rounded-full bg-card shadow-sm ${
+              granted ? 'ms-auto me-0.5' : 'ms-0.5'
+            }`}
+          />
+        </span>
+      </div>
+
+      {!granted && !unsupported ? (
+        <Button
+          type="button"
+          className="mt-3 h-10 w-full rounded-full"
+          disabled={asking}
+          onClick={() => void allow()}
+        >
+          {asking ? t('permission.asking') : t('permission.allow')}
+        </Button>
+      ) : null}
+    </section>
   );
 }
 

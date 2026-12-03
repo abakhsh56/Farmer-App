@@ -730,7 +730,16 @@ export type Collection =
    * harder to reason about — and would send an assistant turn to a shop's thread
    * the moment the two shared a store.
    */
-  | 'assistant';
+  | 'assistant'
+  /*
+   * The farmer's orders and their own credit ledger.
+   *
+   * A document of its own rather than a corner of `credit`: that book is the
+   * app's older merchant-credit workflow, and mixing the two would make "what do
+   * I owe?" read from two ledgers. Orders are the farmer's purchase requests and
+   * their repayments; the credit score is derived from this one document.
+   */
+  | 'orders';
 
 export interface Repository {
   readonly name: string;

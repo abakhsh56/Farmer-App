@@ -360,33 +360,17 @@ export function DealersScreen({
   );
 
   /*
-   * Nothing on the shelf inside the chosen radius is not "nobody stocks anything".
+   * The shelf covers the same circle as the list beside it.
    *
-   * The default radius is 10 km and most areas have their only shop further out,
-   * so the first read came back empty while the dealer list right beside it was
-   * already widening to 150 km to show a shop at 77 km — and that shop's own
-   * products were on its page the whole time. The shelf now widens the same way
-   * the list does, and the count says the reach it actually used.
+   * It used to widen itself to 150 km whenever the chosen radius had no stock,
+   * which meant a farmer who asked for 5 km was shown a listing 82 km away with
+   * only a small note saying so. The radius is the farmer's instruction, not a
+   * starting point: a listing is shown here only when the branch that published
+   * it is inside the circle, measured from the pin the dealer app recorded for
+   * that branch. The empty state offers the larger radius as a button, so
+   * widening is always the farmer's own choice.
    */
-  const productsNearEmpty = productsNear.status === 'ready' && productsNear.data.length === 0;
-  const productsWider = useProductSearch(
-    {
-      radiusKm: MAX_RADIUS_KM,
-      origin: searchOrigin,
-      query: '',
-    },
-    locationReady && shopSection === 'products' && productsNearEmpty,
-  );
-
-  const products =
-    productsNearEmpty && productsWider.status === 'ready' && productsWider.data.length === 0
-      ? productsNear
-      : productsNearEmpty
-        ? productsWider
-        : productsNear;
-  /** True when the shelf is showing shops beyond the radius the farmer chose. */
-  const productsWidened = products === productsWider;
-  const productKm = productsWidened ? MAX_RADIUS_KM : location.radiusKm;
+  const products = productsNear;
 
   /*
    * The chosen filter, applied once to the merged list. A shop known only to the
@@ -405,19 +389,16 @@ export function DealersScreen({
   );
 
   /*
-   * The nearest shops when the chosen radius has none.
+   * The radius is a promise, not a suggestion.
    *
-   * The default radius is small and most places have no dealer inside it, so the
-   * honest answer to "within 10 km" used to be an empty screen — which a farmer
-   * reads as "this app is broken", not as "widen the search". These rows come from
-   * the same merged list as the results and are labelled with the reach that
-   * produced them, so the screen never says "within 10 km" above a shop 70 km away.
+   * A shop is a result only when the pin the dealer app recorded for it — the
+   * exact coordinates the shop itself entered — falls inside the circle the
+   * farmer chose. A shop beyond the circle is not listed here, however near it
+   * is: silently widening to 150 km showed a farmer who asked for 5 km a counter
+   * 82 km away. The empty state offers the larger radius as a button instead, so
+   * the reach shown is always the reach the farmer asked for.
    */
-  const widerRows = filteredShops.filter(
-    (shop) => shop.km !== null && shop.km > location.radiusKm && shop.km <= MAX_RADIUS_KM,
-  );
-  const showsWider = rows.length === 0 && widerRows.length > 0;
-  const listRows = showsWider ? widerRows : rows;
+  const listRows = rows;
 
   /*
    * A provider that reported its own failure is not an empty area. The list says
@@ -604,7 +585,18 @@ export function DealersScreen({
               {products.data.length === 0 ? (
                 <EmptyState
                   title={t('shop.products.emptyTitle')}
-                  body={t('shop.products.emptyBody', { km: productKm })}
+                  body={t('shop.products.emptyBody', { km: location.radiusKm })}
+                  action={
+                    location.radiusKm < MAX_RADIUS_KM ? (
+                      <Button
+                        variant="outline"
+                        className="h-11 rounded-full"
+                        onClick={() => location.setRadiusKm(MAX_RADIUS_KM)}
+                      >
+                        {t('dealer.search.max', { km: MAX_RADIUS_KM })}
+                      </Button>
+                    ) : undefined
+                  }
                 />
               ) : null}
 

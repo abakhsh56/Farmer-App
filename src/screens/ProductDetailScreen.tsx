@@ -33,6 +33,8 @@ type Props = {
   onBack: () => void;
   onOpenDealer: (dealerId: string) => void;
   onOpenChat: (dealerId: string) => void;
+  /** Opens this shop's shelf with the product already in the basket. */
+  onBuyProduct: (target: { dealerId: string; shopName: string; productId?: string | null }) => void;
 };
 
 /**
@@ -69,6 +71,7 @@ export function ProductDetailScreen({
   onBack,
   onOpenDealer,
   onOpenChat,
+  onBuyProduct,
 }: Props) {
   const { t, locale } = useLocale();
   const location = useLocation();
@@ -374,7 +377,34 @@ export function ProductDetailScreen({
                   '',
               )}
             </p>
+            <Button
+              className="mt-2 h-10 w-full rounded-full"
+              onClick={() =>
+                onBuyProduct({
+                  dealerId,
+                  shopName: dealerName(
+                    dealerId,
+                    openedFrom.data?.name ??
+                      stockists.data.find((row) => row.dealerId === dealerId)?.name ??
+                      '',
+                  ),
+                  productId: mine.id,
+                })
+              }
+            >
+              <Package className="size-4" aria-hidden />
+              {t('orders.buy.title')}
+            </Button>
             <div className="mt-2 flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-9 flex-1 rounded-full"
+                onClick={() => onOpenChat(dealerId)}
+              >
+                <MessageCircle className="size-3.5" aria-hidden />
+                {t('product.detail.message')}
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -382,14 +412,6 @@ export function ProductDetailScreen({
                 onClick={() => onOpenDealer(dealerId)}
               >
                 {t('product.detail.viewShop')}
-              </Button>
-              <Button
-                size="sm"
-                className="h-9 flex-1 rounded-full"
-                onClick={() => onOpenChat(dealerId)}
-              >
-                <MessageCircle className="size-3.5" aria-hidden />
-                {t('product.detail.message')}
               </Button>
             </div>
           </div>

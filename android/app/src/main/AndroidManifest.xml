@@ -1,8 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!--
+        Predictive back is opted into explicitly.
+
+        This build targets Android 16 (API 36), where the system routes Back
+        through OnBackInvokedCallback rather than the legacy onBackPressed hook.
+        The App plugin registers its callback on that dispatcher, so the JS
+        `backButton` listener is what receives the press. Stating it here keeps
+        that path on for older target levels too instead of depending on the
+        platform default.
+    -->
     <application
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"

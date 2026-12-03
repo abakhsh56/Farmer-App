@@ -42,8 +42,6 @@ function numericId(value: string): number {
   return Math.max(1, Math.abs(hash) % 2_000_000_000);
 }
 
-let permissionAsked = false;
-
 export async function notifyNewAlerts(alerts: AlertRow[]): Promise<void> {
   if (!Capacitor.isNativePlatform() || alerts.length === 0) return;
 
@@ -54,11 +52,13 @@ export async function notifyNewAlerts(alerts: AlertRow[]): Promise<void> {
   try {
     const { LocalNotifications } = await import('@capacitor/local-notifications');
 
-    let permission = await LocalNotifications.checkPermissions();
-    if (permission.display === 'prompt' && !permissionAsked) {
-      permissionAsked = true;
-      permission = await LocalNotifications.requestPermissions();
-    }
+    /*
+     * Read, never asked here. A notification prompt that appears because a feed
+     * refreshed has no context and is how an app gets refused for good; the farmer
+     * turns this on themselves in Alert settings, through `ensureNotifications`.
+     * Until then the alert is still in the app, which is where they are looking.
+     */
+    const permission = await LocalNotifications.checkPermissions();
     if (permission.display !== 'granted') return;
 
     await LocalNotifications.createChannel({

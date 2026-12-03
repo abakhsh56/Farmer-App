@@ -95,7 +95,15 @@ export function ChatRequestCards({ shopId }: { shopId: string }) {
   const thread = shop.threads[shopId];
   if (!thread) return null;
 
-  const credits = thread.creditRequests;
+  /*
+   * An order travels on the shop's credit-request row, and its note carries the
+   * order marker. That row is already drawn — with products, terms and its own
+   * accept/decline — by the order card, so drawing it again here would put two
+   * answers to the same offer in one thread.
+   */
+  const credits = thread.creditRequests.filter(
+    (request) => !/\bOrder ord_[a-z0-9_]+/i.test(request.note ?? ''),
+  );
   const visits = thread.visits;
   if (credits.length === 0 && visits.length === 0) return null;
 

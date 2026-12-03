@@ -28,6 +28,7 @@ import { initialsOf } from '@/lib/initials';
 import { useSession } from '@/session/SessionProvider';
 import { useShopApi } from '@/shop/ShopApiProvider';
 import { ChatRequestCards } from '@/shop/ChatRequestCards';
+import { OrderCards } from '@/orders/OrderWidgets';
 import { ShopConnectSheet, ShopRequestSheet } from '@/shop/ShopRequestSheet';
 import { PhotoBubble } from '@/chat/PhotoBubble';
 import { IMAGE_TARGET_BYTES, compressImage } from '@/chat/compressImage';
@@ -65,6 +66,8 @@ type Props = {
    * comes along exactly as the name does.
    */
   dealerPhones?: Record<string, string>;
+  /** Opens Buy Product for this conversation's shop. */
+  onBuyProduct?: (shopId: string, shopName: string) => void;
 };
 
 /**
@@ -79,7 +82,13 @@ type Props = {
  * *and* the clearing of the box, so a farmer who signs in mid-message does not
  * come back to the same words still sitting there.
  */
-export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerPhones }: Props) {
+export function ChatScreen({
+  onBrowseDealers,
+  onOpenDealer,
+  dealerNames,
+  dealerPhones,
+  onBuyProduct,
+}: Props) {
   const { t } = useLocale();
   const { requestIdentity } = useSession();
   const chat = useChat();
@@ -101,7 +110,7 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerP
    * its name when the farmer moved. The thread, the platform's own shop list and
    * the credential are all account facts and all available anywhere.
    */
-  const [sheet, setSheet] = useState<null | 'credit' | 'visit'>(null);
+  const [sheet, setSheet] = useState<null | 'visit'>(null);
   /* The shop page behind the name in the header. */
   const [shopInfo, setShopInfo] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -501,6 +510,10 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerP
             aria-label={t('dealer.detail.title')}
           >
             <span className="block truncate text-subheading">{nameFor(dealerId)}</span>
+            {/* The number is the only second line. A shop that has not published
+                one has no line here — the old "usually replies" sentence was a
+                guess dressed as a fact, and the farmer asked for the real number
+                or nothing. */}
             {formatDealerPhone(activeShopDetail.phone) ? (
               <span
                 dir="ltr"
@@ -508,11 +521,7 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerP
               >
                 {formatDealerPhone(activeShopDetail.phone)}
               </span>
-            ) : (
-              <span className="block truncate text-caption text-muted-foreground">
-                {t('chat.repliesIn')}
-              </span>
-            )}
+            ) : null}
           </button>
           {/* The chevron is the affordance: the name opens the shop's page. */}
           <ChevronRight className="size-5 shrink-0 text-muted-foreground rtl:rotate-180" aria-hidden />
@@ -561,9 +570,9 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerP
                 variant="outline"
                 size="sm"
                 className="h-9 flex-1 rounded-full"
-                onClick={() => setSheet('credit')}
+                onClick={() => onBuyProduct?.(dealerId, nameFor(dealerId))}
               >
-                {t('shop.request.credit')}
+                {t('shop.request.buy')}
               </Button>
               <Button
                 variant="outline"
@@ -682,6 +691,10 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerP
             request the shop had answered simply disappeared from the thread.
           */}
           {chat.live ? <ChatRequestCards shopId={dealerId} /> : null}
+          {/* The orders placed with this shop, in the conversation they were
+              placed in. The dealer's answer is a card too, so a counteroffer is
+              answered where it can be read beside the request it changes. */}
+          {chat.live ? <OrderCards shopId={dealerId} /> : null}
         </div>
 
         {recorderMessage ? (
@@ -846,7 +859,7 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerP
           />
         ) : null}
 
-        {sheet ? <ShopRequestSheet mode={sheet} onClose={() => setSheet(null)} /> : null}
+        {sheet ? <ShopRequestSheet onClose={() => setSheet(null)} /> : null}
 
         {/* The way out of a conversation that cannot be written in yet. */}
         {connecting ? <ShopConnectSheet onClose={() => setConnecting(false)} /> : null}
@@ -964,7 +977,7 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerP
            reads as one list of conversations, not four unrelated objects. */
         <ul className="mt-2">
           {matches.map((conversation, index) => {
-            const { dealerId, phone, lastMessage, unread: unreadCount, lastAt } = conversation;
+            const { dealerId, lastMessage, unread: unreadCount, lastAt } = conversation;
             const meta = THREAD_META[dealerId];
             const name = conversation.name || nameFor(dealerId);
             const preview = previewOf(lastMessage, t);
@@ -997,14 +1010,6 @@ export function ChatScreen({ onBrowseDealers, onOpenDealer, dealerNames, dealerP
                       <span className="truncate text-body font-medium">{name}</span>
                       <ShieldCheck className="size-3.5 shrink-0 text-brand" aria-hidden />
                     </span>
-                    {/* The number the counter is reached on, from the shop's own
-                        record. It is how a farmer tells two branches of one business
-                        apart in a list of conversations. */}
-                    {formatDealerPhone(phone ?? dealerPhones?.[dealerId] ?? null) ? (
-                      <span className="mt-0.5 block truncate text-caption tabular-nums text-muted-foreground">
-                        {formatDealerPhone(phone ?? dealerPhones?.[dealerId] ?? null)}
-                      </span>
-                    ) : null}
                     <span
                       className={`mt-0.5 block truncate text-body-sm ${
                         unreadCount > 0 ? 'text-foreground' : 'text-muted-foreground'
