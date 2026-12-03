@@ -41,6 +41,36 @@ export function shouldReloadOnControllerChange(hadController: boolean): boolean 
 }
 
 /** Removes every worker and cache this origin has. Returns what it removed. */
+/**
+ * Whether a newly installed worker should take over now.
+ *
+ * A worker that reaches `installed` while an older one controls the page is a new
+ * deployment waiting to be used. Left alone it waits until every tab of the app is
+ * closed — which, for an app a farmer keeps open all day, means never: the old
+ * worker keeps answering with the old cached `index.html` and the old bundle, and
+ * the deployment looks like it never happened. That was measured on staging on
+ * 2026-12-04: the site served `index-CFgv6L_z.js` (this release) while the page ran
+ * `index-CRLD7kVF.js` (a previous build) from the worker's precache, with a
+ * `waiting` worker sitting behind it. So the installed worker is asked to activate.
+ */
+export function shouldPromoteWaiting(
+  state: ServiceWorkerState | undefined,
+  hadController: boolean,
+): boolean {
+  return state === 'installed' && hadController;
+}
+
+/**
+ * Ask a waiting worker to activate.
+ *
+ * The generated worker listens for exactly this message (`self.skipWaiting`); with
+ * `skipWaiting` also set in the Workbox config a fresh deployment activates on its
+ * own, and this covers the browsers still holding a worker built before that.
+ */
+function promoteWaiting(registration: ServiceWorkerRegistration): void {
+  registration.waiting?.postMessage({ type: 'SKIP_WAITING' });
+}
+
 export async function clearWorkerState(): Promise<{ unregistered: number; caches: string[] }> {
   let unregistered = 0;
   const cleared: string[] = [];
@@ -88,9 +118,23 @@ export async function startServiceWorker(): Promise<void> {
       updateViaCache: 'none',
     });
 
+    /* A worker that finishes installing while this page is controlled is a new
+       deployment: promote it, which fires `controllerchange` and reloads once. */
+    registration.addEventListener('updatefound', () => {
+      const installing = registration.installing;
+      installing?.addEventListener('statechange', () => {
+        if (shouldPromoteWaiting(installing.state, hadController)) promoteWaiting(registration);
+      });
+    });
+
     // Ask now rather than waiting for the browser's own timer: an app opened once a
     // day should not discover a week-old deployment.
     await registration.update();
+
+    /* And promote one that was already installed and waiting before this page
+       loaded — the state a phone is left in by a deployment it has not navigated
+       past yet. */
+    if (hadController) promoteWaiting(registration);
   } catch {
     /* Offline, or a worker the platform refused: the app still runs. */
   }

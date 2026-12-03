@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   clearWorkerState,
+  shouldPromoteWaiting,
   shouldReloadOnControllerChange,
   shouldUseServiceWorker,
 } from './serviceWorker';
@@ -23,6 +24,18 @@ describe('the service worker and the installed app', () => {
     expect(shouldReloadOnControllerChange(false)).toBe(false);
     // A worker replacing one the page was already using is a new deployment.
     expect(shouldReloadOnControllerChange(true)).toBe(true);
+  });
+
+  it('promotes an installed worker only when a page was already controlled', () => {
+    // A new deployment finishing its install behind a page it controls: take over,
+    // which fires the one reload onto the shipped build.
+    expect(shouldPromoteWaiting('installed', true)).toBe(true);
+    // The first worker of a visit is ordinary startup — promoting it would reload
+    // a page that is already correct.
+    expect(shouldPromoteWaiting('installed', false)).toBe(false);
+    // Anything still downloading is not ready to take anything over.
+    expect(shouldPromoteWaiting('installing', true)).toBe(false);
+    expect(shouldPromoteWaiting('redundant', true)).toBe(false);
   });
 
   it('reports nothing to clear when the platform has no worker or caches', async () => {
