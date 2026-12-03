@@ -5,8 +5,8 @@
  * The channel is a GitHub Release whose assets are rewritten each time, so the
  * URL an installed app polls never changes:
  *
- *   https://github.com/abakhsh56/Farmer-App/releases/download/ota-dev/bundle.zip
- *   https://github.com/abakhsh56/Farmer-App/releases/download/ota-dev/latest.json
+ *   https://github.com/abakhsh565/Farmer-App/releases/download/ota-dev/bundle.zip
+ *   https://github.com/abakhsh565/Farmer-App/releases/download/ota-dev/latest.json
  *
  * Nothing here needs a paid service or a vendor account, and it is the same
  * mechanism for dev, staging and production. `gh` supplies the credentials that
@@ -75,23 +75,22 @@ const tag = CHANNELS[env];
 /**
  * The repository whose Releases are the update channels.
  *
- * Named explicitly rather than inferred from `origin`: this checkout's remote is a
- * different account's copy of the app, and `gh` follows that remote — which is how
- * a release got asked for on the wrong repository the first time.
+ * One repository, always: `abakhsh565/Farmer-App`. Code, branches, websites and
+ * all three update channels live there, and nothing publishes anywhere else. The
+ * older `abakhsh56/Farmer-App` copy is not a deployment target and must not be
+ * used again — an app that polls it can only be moved by shipping a build that
+ * polls this one.
  *
- * It is configurable because the app is checked out under more than one GitHub
- * account, and a workflow's `GITHUB_TOKEN` can only write releases in the
- * repository it runs in: publishing staging from `abakhsh565/Farmer-App` was
- * refused with HTTP 403 against `abakhsh56/Farmer-App`. Setting
- * `OTA_RELEASE_REPO=owner/repository` moves one environment's channel without
- * touching the others.
+ * Named explicitly rather than inferred from `origin`, because a checkout can have
+ * extra remotes and `gh` follows them: that is how a release was once asked for on
+ * the wrong repository.
  *
- * The default is the repository every installed APK polls today, so a build that
- * sets nothing publishes exactly where it always did. `scripts/build-apk.mjs`
- * reads the same variable, which is what keeps a phone's download URL and the
- * release being written the same repository.
+ * `OTA_RELEASE_REPO=owner/repository` still exists for a one-off publish into a
+ * scratch repository. It is not a per-environment switch and no environment uses
+ * it. `scripts/build-apk.mjs` reads the same variable, which is what keeps a
+ * phone's download URL and the release being written the same repository.
  */
-const DEFAULT_REPO = 'abakhsh56/Farmer-App';
+const DEFAULT_REPO = 'abakhsh565/Farmer-App';
 
 function resolveRepo() {
   const configured = (process.env.OTA_RELEASE_REPO ?? '').trim();

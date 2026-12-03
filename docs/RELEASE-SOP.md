@@ -21,23 +21,20 @@ drift out of date. `docs/ENVIRONMENTS.md` is the long-form explanation.
 | Website | https://farmer-app-dev-97xtwn.freebuff.site | https://farmer-app-staging-i1iih6.freebuff.site | https://farmer-app-production-8sc6a2.freebuff.site |
 | Site id (Sites) | `3a7f2b41-6c8d-4e59-9b3a-1d2f4c6e8a01` | `5c2e9d73-1b4a-4f86-8d27-3e5a7c9b1f02` | `9e4b1c85-7d3f-4a29-bc56-2f8d3a5c7e03` |
 | OTA channel | `ota-dev` | `ota-staging` | `ota-production` |
-| Channel repository | `abakhsh56/Farmer-App` | `abakhsh565/Farmer-App` | `abakhsh56/Farmer-App` |
+| Channel repository | `abakhsh565/Farmer-App` | `abakhsh565/Farmer-App` | `abakhsh565/Farmer-App` |
 | APK id | `pk.agrishop.farmer.dev` | `pk.agrishop.farmer.staging` | `pk.agrishop.farmer` |
 | Farmer database | local Docker (`127.0.0.1:54421`) | `zmyvkwijloqylvftvhvq` | `swmbmtvwgksicfnfsehg` |
 | Shop/dealer database | local | `bpybjrjenwccowvtrevu` | `gkswcfljxlutkfdvvqng` |
 
-Two GitHub repositories exist and both matter, for a reason that is not going away:
+There is **one** repository: **`abakhsh565/Farmer-App`**. Code, branches, pull
+requests, websites and all three update channels (`ota-dev`, `ota-staging`,
+`ota-production`) live there, and nothing is pushed or published anywhere else.
 
-- **`origin` = `abakhsh565/Farmer-App`** is the canonical repository: code, branches,
-  pull requests, and the staging update channel (its workflow token can write
-  releases there, and cannot write them in the other one).
-- **`upstream56` = `abakhsh56/Farmer-App`** owns the **dev and production** update
-  channels, because every APK already installed in the field polls them. Moving
-  those channels would strand every phone until a new APK.
-
-So: **code is canonical in `origin`; two OTA channels necessarily live in
-`upstream56`.** `scripts/verify-release.mjs` knows which is which per environment,
-which is the thing that was missing when a staging APK polled the wrong repository.
+`abakhsh56/Farmer-App` is a different account's copy. It is **not** a deployment
+target: it receives no pushes, publishes no channel, and is never linked as "the"
+repository. The remote that pointed at it has been removed from this checkout, and
+`scripts/verify-release.mjs` reads each environment's channel repository from
+`release/environments.json` so a release cannot quietly move.
 
 ## 2. The one-way path
 
@@ -205,24 +202,15 @@ a last resort and needs explicit approval; it discards everything written since.
    `supabase_migrations` (the verifier already accepts the key), or apply and stamp
    the migration deliberately and record the tip — which is what was done for
    staging (`20261123000100`).
-3. **Two OTA repositories, and only one is writable from here.** Deliberate —
-   installed APKs poll `abakhsh56` — but the canonical account (`abakhsh565`) has no
-   write access to it, so pushes that should publish `ota-dev` and `ota-production`
-   are refused 403 (`Resource not accessible by integration`). The gate in
-   `.github/workflows/ota.yml` now reports this before building, naming the fix.
+3. **One OTA repository: `abakhsh565/Farmer-App`.** All three channels
+   (`ota-dev`, `ota-staging`, `ota-production`) are published there by this
+   repository's own workflow token, so a push to any of the three branches
+   publishes its channel and needs no extra secret. `release/environments.json` is
+   the single record of which repository each channel uses.
    
-   To unblock, one of these:
-   - add a repository secret **`OTA_TOKEN`** in `abakhsh565/Farmer-App`: a fine-grained
-     PAT with *Contents: write* on `abakhsh56/Farmer-App`. The workflow already reads
-     it (`secrets.OTA_TOKEN || secrets.GITHUB_TOKEN`), so nothing else changes;
-   - or push `development` / `main` from the `abakhsh56` account itself, whose own
-     workflow publishes those channels;
-   - or move the channels to `abakhsh565`. Until the first two are done, this is why
-     dev and production OTA stay at their last published commits (`6a329c1` and
-     `f84ab96` at the time of writing) while their branches move on.
-   
-   Every new APK must also be built with `npm run apk:<env>` so its baked channel
-   matches the repository that publishes it: an APK built before that rule polls
-   `abakhsh56` even for staging.
+   The older `abakhsh56/Farmer-App` copy is **not** a deployment target: no push, no
+   release, no channel. An APK built before this policy still polls the old URL, and
+   only a new build (`npm run apk:<env>`) moves it onto the current channel — a
+   channel cannot be moved from the server side.
 4. **Production's website is behind `main`.** Deploying it needs approval and is
    prepared with `release:site --env production --approved`.

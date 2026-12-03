@@ -60,21 +60,19 @@ const FLAVORS = {
 /**
  * The GitHub repository each flavour's update channel lives in.
  *
- * It is per flavour because the channels are not all published by the same
- * account: staging is released by the workflow in `abakhsh565/Farmer-App`, whose
- * token cannot write a release in the older `abakhsh56/Farmer-App` copy, while
- * dev and production are published to — and polled from — that older copy by
- * every build already installed.
+ * One repository for all three: `abakhsh565/Farmer-App`. Every channel is
+ * published there and every build polls it, so a phone always looks where the
+ * workflow writes. The older `abakhsh56/Farmer-App` copy is not a deployment
+ * target any more.
  *
- * A default here rather than only an environment variable keeps the ordinary
- * command honest: `npm run apk:staging` builds a phone that watches the channel
- * staging actually publishes to. `OTA_RELEASE_REPO=owner/repository` still
- * overrides it for a one-off build.
+ * The map stays per flavour because the flavours are separate concerns even when
+ * they agree today, and because the build prints the repository it chose.
+ * `OTA_RELEASE_REPO=owner/repository` still overrides it for a one-off build.
  */
 const OTA_DEFAULT_REPO = {
-  dev: 'abakhsh56/Farmer-App',
+  dev: 'abakhsh565/Farmer-App',
   staging: 'abakhsh565/Farmer-App',
-  production: 'abakhsh56/Farmer-App',
+  production: 'abakhsh565/Farmer-App',
 };
 
 /**
