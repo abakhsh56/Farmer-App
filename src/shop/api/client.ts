@@ -96,6 +96,19 @@ const TRANSIENT_RETRY_MS = 500;
  */
 export type ShopCallOptions = { retryTransient?: boolean };
 
+/**
+ * Did the shop answer "there is no such function"?
+ *
+ * PostgREST resolves an RPC by the parameter *names* it is given, so a backend
+ * that has not yet published a parameter answers with `PGRST202` — the function it
+ * names does not exist. That is a deployment fact, and the difference matters here:
+ * it also means nothing was written, so the call may be made again with the older
+ * signature without risking a duplicate.
+ */
+export function isMissingFunction(message: string | null | undefined): boolean {
+  return /PGRST202|could not find the function/i.test(message ?? '');
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -261,12 +274,36 @@ export function farmerThread(token: string, shopId: string | null = null) {
   );
 }
 
-export function farmerSendMessage(token: string, body: string, shopId: string | null = null) {
-  return callShopRpc<unknown>('farmer_api_send_message', {
-    p_token: token,
-    p_body: body,
-    p_shop_id: shopId,
-  });
+/**
+ * One line into a shop's conversation, under a key this phone chose.
+ *
+ * `p_client_id` is what makes a retry a retry rather than a second message: the
+ * shop stores it with the row and answers the same key with the same id and
+ * `duplicate: true`. It is therefore minted once, when the farmer taps Send, and
+ * reused for every attempt — see `pending.ts`, which is where that key waits.
+ *
+ * Deliberately NOT retried by `callShopRpc`: the key makes a repeat safe for the
+ * shop, but the app must still be able to say which attempt settled the line, so
+ * the retry happens in one place, with the same key, and not somewhere inside a
+ * transport loop.
+ */
+export function farmerSendMessage(
+  token: string,
+  body: string,
+  shopId: string | null = null,
+  clientId?: string,
+  config: ShopApiConfig = serviceConfig.shopApi,
+) {
+  return callShopRpc<unknown>(
+    'farmer_api_send_message',
+    {
+      p_token: token,
+      p_body: body,
+      p_shop_id: shopId,
+      ...(clientId ? { p_client_id: clientId } : {}),
+    },
+    config,
+  );
 }
 
 /**

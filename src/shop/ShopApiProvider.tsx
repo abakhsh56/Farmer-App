@@ -16,6 +16,7 @@ import {
   mediaLink,
   fetchShopMedia,
   sendAttachment,
+  threadHasStoragePath,
   uploadMedia,
   validateMedia,
   type MediaKind,
@@ -34,6 +35,7 @@ import {
   farmerSendMessage,
   farmerShops,
   farmerThread,
+  isMissingFunction,
   isTerminal,
   type FarmerIdentity,
   type ShopApiFailure,
@@ -51,9 +53,23 @@ import {
 } from './api/credentialSync';
 import { alertDealerReply } from '@/services/dealerAlerts';
 import { parseShopLink } from './api/deepLink';
+import {
+  loadPending,
+  queueText,
+  savePending,
+  settleText,
+  type PendingTextMessage,
+} from './api/pending';
+import {
+  clearReauthorize,
+  markRegistered,
+  markReauthorize,
+  startGate,
+} from './api/registration';
 import { subscribeShopTopic } from './api/realtime';
 import {
   firstRow,
+  mergeThread,
   normaliseMe,
   normaliseNotifications,
   normaliseShops,
@@ -339,12 +355,40 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
   const [seen, setSeen] = useState<string[]>(loadSeen);
   const [mediaSupported, setMediaSupported] = useState(false);
   const [mediaOutbox, setMediaOutbox] = useState<MediaOutboxItem[]>([]);
+  /*
+   * Text this phone has sent and not yet seen the shop accept.
+   *
+   * Each entry carries the `p_client_id` it was posted under, which is what lets a
+   * retry — after an error, or after the app was killed mid-request — be the same
+   * message rather than a second one. Read once on construction so a restart picks
+   * up where the last attempt left off.
+   */
+  const [pendingText, setPendingText] = useState<PendingTextMessage[]>(() =>
+    configured ? loadPending() : [],
+  );
+  const pending = useRef<PendingTextMessage[]>(pendingText);
+  pending.current = pendingText;
 
   /** The credential as it is *now*, for callbacks that outlive a render. */
   const current = useRef<ShopCredential | null>(credential);
   current.current = credential;
+  /** The phone number this session acts for, for the start gate. */
+  const phone = useRef<string | null>(null);
+  phone.current = identity?.phone ?? null;
 
-  const expire = useCallback(() => {
+  const persistPending = useCallback((items: PendingTextMessage[]) => {
+    pending.current = items;
+    setPendingText(items);
+    savePending(items);
+  }, []);
+
+  /**
+   * The credential is gone. `restartable` says whether `farmer_api_start` may run
+   * again: only a `NOT_AUTHORIZED` leaves no live token to protect, so only that
+   * one records the phone as re-registrable. A deliberate disconnect does not.
+   */
+  const expire = useCallback((restartable = true) => {
+    if (restartable && phone.current) markReauthorize(phone.current);
     clearShopCredential();
     /* The shop ended the connection, so the account's copy of it must go too —
        otherwise the next device would adopt a credential that no longer opens
@@ -468,8 +512,13 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       setThreads((previous) => {
         const merged: Record<string, ShopThread> = {};
         for (const id of conversationIds) {
-          const next = nextThreads[id] ?? previous[id];
-          if (next) merged[id] = next;
+          const next = nextThreads[id];
+          const kept = previous[id];
+          /* Joined by the shop's message id, not replaced: two reads can be in
+             flight at once, and the older answer must not erase a reply the newer
+             one already delivered. */
+          if (next) merged[id] = mergeThread(kept, next);
+          else if (kept) merged[id] = kept;
         }
         return merged;
       });
@@ -708,6 +757,30 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       setBusy(true);
       setFailure(null);
       try {
+        /*
+         * `farmer_api_start` retires the live token on every call.
+         *
+         * Allowed only at the first registration of this phone number on this
+         * device, or after `NOT_AUTHORIZED` left nothing to retire. Any other time,
+         * the credential already on the account is the way back in — starting
+         * again would sign the farmer out of his other phone mid-conversation.
+         */
+        const gate = startGate(identity.phone);
+        if (gate === 'blocked') {
+          const saved = await loadAccountCredential(accountId.current);
+          if (saved) {
+            saveShopCredential(saved);
+            setCredential(saved);
+            activeShop.current = shopId;
+            setActiveShopId(shopId);
+            return { ok: await load(saved.token), message: null };
+          }
+          const message =
+            'This phone number is already registered with the shop network. Ask the shop for a join code to reconnect, or open the app on the phone that is connected.';
+          setFailure({ kind: 'validation', message });
+          return { ok: false, message };
+        }
+
         const result = await farmerStart(identity);
         if (!result.ok) {
           /*
@@ -736,6 +809,10 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
           return { ok: false, message };
         }
 
+        /* The shop minted a token, so this phone number is now registered here:
+           a later tap reuses it instead of retiring it. */
+        markRegistered(identity.phone);
+        clearReauthorize();
         activeShop.current = shopId;
         setActiveShopId(shopId);
         return { ok: await adopt(token), message: null };
@@ -871,6 +948,36 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       }
 
       patchOutbox(item.localId, { status: 'sending', progress: 0, error: null });
+
+      /*
+       * An attachment is sent once, even when its answer was lost.
+       *
+       * `farmer_api_send_attachment` has no idempotency key yet (the shop's `0373`
+       * is a proposal, not applied). Measured on staging on 2026-12-03: posting the
+       * same `storage_path` twice produced two message ids (`266b598b…`, then
+       * `b6f0d12c…`) and grew the thread from 5 rows to 6 — a blind retry really is a
+       * second message.
+       *
+       * `farmer_api_media` is where the path is published (its rows carry
+       * `storage_path`); `farmer_api_thread` does not carry it at all. So the check
+       * is made against the media call first, and against the thread only when the
+       * media call is not available — a match means the file arrived, and the bubble
+       * is restored from the thread instead of being posted again.
+       */
+      if (item.storagePath) {
+        const shopId = item.shopId ?? activeShop.current;
+        const mediaNow = await fetchShopMedia(token, serviceConfig.shopApi, shopId);
+        let arrived = mediaNow.ok && mediaNow.data.some((row) => row.storagePath === item.storagePath);
+        if (!arrived && !mediaNow.ok) {
+          const threadNow = await farmerThread(token, shopId);
+          arrived = threadNow.ok && threadHasStoragePath(threadNow.data, item.storagePath);
+        }
+        if (arrived) {
+          setMediaOutbox((current) => current.filter((entry) => entry.localId !== item.localId));
+          await load(token);
+          return true;
+        }
+      }
 
       let stored = item.storagePath
         ? { storagePath: item.storagePath, mimeType: item.mimeType, sizeBytes: item.blob.size }
@@ -1068,6 +1175,130 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
   );
 
   /**
+   * One line of text, under a key minted at the tap.
+   *
+   * The key is the point. `farmer_api_send_message` answers the same `p_client_id`
+   * with the same message id and `duplicate: true`, so a retry is not a second
+   * message. That only holds if every attempt uses the key the first one did — so
+   * the line waits in `pending.ts` until the shop accepts it, and pressing Send
+   * again reuses it instead of minting a new one.
+   */
+  /**
+   * Does this shop backend accept `p_client_id` on a send?
+   *
+   * Production has not published the dealer's `0372` yet, and PostgREST matches a
+   * function by the parameter names it is handed — so sending the key to an older
+   * backend answers "could not find the function" and the message is refused. The
+   * first such answer downgrades this session to the keyless call, which is what
+   * every build before this one used. Nothing was written by the refused call, so
+   * the retry cannot duplicate.
+   */
+  const keyedSend = useRef(true);
+
+  const sendText = useCallback(
+    async (text: string, shopId: string | null): Promise<ShopSendResult> => {
+      const token = current.current?.token;
+      if (!token) return { ok: false, message: null };
+
+      const body = text.trim();
+      if (!body) return { ok: false, message: null };
+
+      const queued = queueText(pending.current, { shopId, body, now: Date.now() });
+      persistPending(queued.items);
+
+      setBusy(true);
+      try {
+        let result = await farmerSendMessage(
+          token,
+          body,
+          shopId,
+          keyedSend.current ? queued.item.clientId : undefined,
+        );
+        if (!result.ok && keyedSend.current && isMissingFunction(result.message)) {
+          keyedSend.current = false;
+          result = await farmerSendMessage(token, body, shopId);
+        }
+        if (!result.ok) {
+          if (isTerminal(result.error)) expire();
+          else setFailure({ kind: result.error, message: result.message });
+          /*
+           * A refusal that a retry can fix keeps the key, so the retry is the same
+           * message. A `validation` refusal cannot be fixed by trying again, so the
+           * entry is dropped rather than flushed forever.
+           */
+          persistPending(
+            result.error === 'validation'
+              ? settleText(pending.current, queued.item.clientId)
+              : pending.current.map((entry) =>
+                  entry.clientId === queued.item.clientId
+                    ? { ...entry, attempts: entry.attempts + 1 }
+                    : entry,
+                ),
+          );
+          return { ok: false, message: result.message };
+        }
+
+        /* `duplicate: true` lands here too, and is a success: the key was already
+           recorded, and the message the farmer meant is the one the shop holds. */
+        persistPending(settleText(pending.current, queued.item.clientId));
+        setFailure(null);
+        await load(token);
+        return { ok: true, message: null };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [expire, load, persistPending],
+  );
+
+  /**
+   * Text that was mid-flight when the app was killed, sent under its original key.
+   *
+   * One pass per credential, and only for lines that have already been attempted:
+   * a fresh send is `sendText`'s job, and racing it here would post the same line
+   * twice with the same key — harmless at the shop, but a wasted round trip. If the
+   * first attempt did land, the shop answers `duplicate: true` and nothing new is
+   * written.
+   */
+  const flushedToken = useRef<string | null>(null);
+  useEffect(() => {
+    if (!configured || status !== 'ready' || !credential?.token) return;
+    const token = credential.token;
+    if (flushedToken.current === token) return;
+    flushedToken.current = token;
+
+    const queued = pending.current.filter((entry) => entry.attempts > 0);
+    if (queued.length === 0) return;
+
+    void (async () => {
+      let changed = false;
+      for (const entry of queued) {
+        const result = await farmerSendMessage(
+          token,
+          entry.body,
+          entry.shopId,
+          keyedSend.current ? entry.clientId : undefined,
+        );
+        if (result.ok || result.error === 'validation') {
+          persistPending(settleText(pending.current, entry.clientId));
+          changed = true;
+          continue;
+        }
+        if (isTerminal(result.error)) {
+          expire();
+          return;
+        }
+        persistPending(
+          pending.current.map((item) =>
+            item.clientId === entry.clientId ? { ...item, attempts: item.attempts + 1 } : item,
+          ),
+        );
+      }
+      if (changed) await load(token);
+    })();
+  }, [configured, credential?.token, expire, load, persistPending, status]);
+
+  /**
    * Opens the conversation with one shop from the dealer's list.
    *
    * `farmer_api_contact_shop` is what creates the thread at the shop's side — the
@@ -1259,12 +1490,13 @@ export function ShopApiProvider({ children }: { children: ReactNode }) {
       forget: () => {
         clearShopCredential();
         void clearAccountCredential(accountId.current);
-        expire();
+        /* A deliberate disconnect is not a revoked credential: the token at the
+           shop is still live, so `farmer_api_start` must not run on the next tap. */
+        expire(false);
       },
       activeShopId,
       openShopConversation,
-      send: (text, shopId = null) =>
-        run((token) => farmerSendMessage(token, text, shopId ?? activeShop.current)),
+      send: (text, shopId = null) => sendText(text, shopId ?? activeShop.current),
       mediaSupported,
       mediaOutbox,
       sendMedia,

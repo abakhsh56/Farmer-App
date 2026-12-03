@@ -142,7 +142,47 @@ export type ShopMediaRow = {
   durationMs: number | null;
   width: number | null;
   height: number | null;
+  /**
+   * Where the shop stored the bytes.
+   *
+   * Kept because it is the only way to recognise a file that already arrived when
+   * the reply to its send was lost: `farmer_api_send_attachment` has no idempotency
+   * key yet (`0373` is a proposal, not applied), so a blind retry is a second
+   * message with a second copy of the file.
+   *
+   * Optional because a backend that does not publish it is not an error: the retry
+   * guard then has no proof either way, and the app asks the farmer to look rather
+   * than posting the file twice.
+   */
+  storagePath?: string | null;
 };
+
+/**
+ * Does this conversation already hold a message with this stored file?
+ *
+ * THE ONE SAFE RETRY FOR AN ATTACHMENT. Until the shop gives
+ * `farmer_api_send_attachment` a `p_client_id`, the only evidence that a voice note
+ * or a photo arrived is the row the thread/media call returns for its
+ * `storage_path`. The app therefore re-reads before it re-sends, and treats a match
+ * as delivered — no second message, no second copy in the bucket.
+ *
+ * Walks the payload rather than reading one shape: the shop has returned the path on
+ * the message row, inside `attachment`, and on the media row, and the check must not
+ * depend on which of those a given backend version chose.
+ */
+export function threadHasStoragePath(value: unknown, storagePath: string | null | undefined): boolean {
+  if (!storagePath) return false;
+
+  const walk = (node: unknown): boolean => {
+    if (Array.isArray(node)) return node.some(walk);
+    if (!node || typeof node !== 'object') return false;
+    const row = node as Record<string, unknown>;
+    if (row.storage_path === storagePath || row.storagePath === storagePath) return true;
+    return Object.values(row).some(walk);
+  };
+
+  return walk(value);
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
@@ -171,11 +211,19 @@ export function readMediaRows(value: unknown): ShopMediaRow[] {
       : [];
 
   return source
-    .map((entry) => {
+    .map((entry): ShopMediaRow | null => {
       const row = record(entry);
       const messageId = typeof row.message_id === 'string' ? row.message_id : null;
       const kind = (typeof row.kind === 'string' ? row.kind : '').toLowerCase();
       if (!messageId || (kind !== 'voice' && kind !== 'image')) return null;
+      /* Omitted rather than nulled when absent: a backend that does not publish the
+         path keeps the shape this reader has always had. */
+      const storagePath =
+        typeof row.storage_path === 'string'
+          ? row.storage_path
+          : typeof row.storagePath === 'string'
+            ? row.storagePath
+            : null;
       return {
         messageId,
         kind: kind as MediaKind,
@@ -184,7 +232,8 @@ export function readMediaRows(value: unknown): ShopMediaRow[] {
         durationMs: asNumber(row.duration_ms),
         width: asNumber(row.width),
         height: asNumber(row.height),
-      } satisfies ShopMediaRow;
+        ...(storagePath ? { storagePath } : {}),
+      };
     })
     .filter((row): row is ShopMediaRow => row !== null);
 }
