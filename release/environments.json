@@ -30,7 +30,7 @@
         "note": "A static copy of the dev branch for looking at. Its backend was whatever .env.local held when it was built, so it proves layout, never data."
       },
       "ota": {
-        "repo": "abakhsh565/Farmer-App",
+        "repo": "abakhsh56/Farmer-App",
         "tag": "ota-dev",
         "why": "The one canonical repository. Every channel publishes here."
       },
@@ -55,7 +55,7 @@
         "role": "delivered"
       },
       "ota": {
-        "repo": "abakhsh565/Farmer-App",
+        "repo": "abakhsh56/Farmer-App",
         "tag": "ota-staging",
         "why": "The one canonical repository. Every channel publishes here."
       },
@@ -75,7 +75,7 @@
         "role": "delivered"
       },
       "ota": {
-        "repo": "abakhsh565/Farmer-App",
+        "repo": "abakhsh56/Farmer-App",
         "tag": "ota-production",
         "why": "The one canonical repository. Every channel publishes here."
       },
