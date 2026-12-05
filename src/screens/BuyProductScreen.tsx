@@ -97,6 +97,33 @@ export function BuyProductScreen({
     return rows;
   }, [editing?.lines, products.data, target.initialLines]);
 
+  /*
+   * An edit shows the basket being edited, not the shop's whole shelf.
+   *
+   * Opening the full catalogue invited the farmer to add products to a request
+   * the shop is already reading. The rows stay editable in quantity and drop the
+   * shop's current price where it still lists the product; an unlisted line keeps
+   * the price it was ordered at.
+   */
+  const editingLines = useMemo<OrderLine[]>(() => {
+    if (!editing) return [];
+    return editing.lines.map((line) => {
+      const listed = products.data.find((product) => product.id === line.productId);
+      return listed
+        ? {
+            productId: line.productId,
+            name: listed.name,
+            brand: listed.brand,
+            packSize: listed.packSize,
+            unitPrice: listed.unitPrice ?? line.unitPrice,
+            quantity: 0,
+          }
+        : line;
+    });
+  }, [editing, products.data]);
+
+  const rows = editing ? editingLines : catalogue;
+
   const selected = catalogue
     .filter((line) => (quantity[line.productId] ?? 0) > 0)
     .map((line) => ({ ...line, quantity: quantity[line.productId] ?? 0 }));
@@ -209,7 +236,9 @@ export function BuyProductScreen({
           <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
         </button>
         <div className="min-w-0">
-          <h1 className="truncate text-title">{t('orders.buy.title')}</h1>
+          <h1 className="truncate text-title">
+            {editing ? t('orders.edit') : t('orders.buy.title')}
+          </h1>
           <p className="truncate text-caption text-muted-foreground">{target.shopName}</p>
         </div>
       </header>
@@ -217,9 +246,9 @@ export function BuyProductScreen({
       <section className="mt-4 px-4">
         <p className="text-overline uppercase text-muted-foreground">{t('orders.buy.products')}</p>
 
-        {products.status === 'loading' ? (
+        {!editing && products.status === 'loading' ? (
           <LoadingState label={t('rates.loading')} rows={3} />
-        ) : products.status === 'error' ? (
+        ) : !editing && products.status === 'error' ? (
           <EmptyState
             icon={Package}
             title={t('orders.buy.unavailable')}
@@ -230,7 +259,7 @@ export function BuyProductScreen({
               </Button>
             }
           />
-        ) : catalogue.length === 0 ? (
+        ) : rows.length === 0 ? (
           <EmptyState
             icon={Package}
             title={t('orders.buy.noProducts')}
@@ -238,7 +267,7 @@ export function BuyProductScreen({
           />
         ) : (
           <ul className="mt-2 space-y-2">
-            {catalogue.map((line) => {
+            {rows.map((line) => {
               const count = quantity[line.productId] ?? 0;
               const on = count > 0;
               const payable = canPay(line);

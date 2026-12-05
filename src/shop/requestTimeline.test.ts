@@ -34,8 +34,8 @@ describe('requestTimeline', () => {
       orderRef: 'ord_cart_mxayp1du',
       state: 'requested',
     });
-    expect(orderIdOf(items[0].request?.note)).toBe('ord_cart_mxayp1du');
-    expect(items[0].request?.requestedAmount).toBe(3200);
+    expect(orderIdOf(items[0]?.request?.note)).toBe('ord_cart_mxayp1du');
+    expect(items[0]?.request?.requestedAmount).toBe(3200);
   });
 
   it('draws an ordinary credit request as before', () => {
@@ -44,7 +44,7 @@ describe('requestTimeline', () => {
       new Set(),
     );
     expect(items).toHaveLength(1);
-    expect(items[0].orderRef).toBeUndefined();
-    expect(items[0].kind).toBe('credit');
+    expect(items[0]?.orderRef).toBeUndefined();
+    expect(items[0]?.kind).toBe('credit');
   });
 });
