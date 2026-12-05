@@ -91,6 +91,8 @@ describe('chat', () => {
     render(<App />);
 
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }));
+    /* The shop now opens on its shelf; the counter list is the second tab. */
+    await userEvent.click(screen.getByRole('tab', { name: 'Dealers' }));
     await userEvent.click(
       await screen.findByRole('button', { name: 'Chat with Punjab Seed Corner' }, READY),
     );

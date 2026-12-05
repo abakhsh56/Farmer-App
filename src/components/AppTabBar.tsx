@@ -1,4 +1,4 @@
-import { House, MessageCircle, Sparkles, Store, Users } from 'lucide-react';
+import { ShoppingBag } from 'lucide-react';
 import { TabGlyph } from '@/components/FilledTabIcon';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
@@ -6,36 +6,56 @@ import type { MessageKey } from '@/i18n/catalog';
 export type TabKey = 'home' | 'dealers' | 'assistant' | 'chat' | 'community';
 
 /**
- * The five things a farmer does daily.
+ * The daily destinations, and the basket.
  *
- * The middle slot is the assistant, and it used to be the camera. The reason is
- * usage rather than taste: a farmer asks what the rate is, whether it will rain,
- * or what is on a leaf far more often than they photograph one — and the camera
- * was reachable from three places already (the Home card's *Crop check* row, a
- * photo attached in a conversation, and the scan flow itself), so it did not need
- * a tab to be found. A conversation cannot be reached from anywhere else, which
- * is exactly what a tab is for.
+ * The assistant used to hold the raised middle slot and now floats on the right,
+ * above this bar. The middle slot went to the cart instead: a basket the farmer
+ * has filled is a thing they need to see from wherever they are, and the badge
+ * has to be visible without opening anything.
  *
- * It keeps the raised-circle treatment the camera had, because that is the one
- * action the bar is asked for most and the shape says so without a label shouting
- * it.
+ * The four labelled destinations keep their glyphs — outlined when idle, filled
+ * when active, so the silhouette never changes.
  */
-const TABS: ReadonlyArray<{ key: TabKey; labelKey: MessageKey; Icon: typeof House }> = [
-  { key: 'home', labelKey: 'nav.home', Icon: House },
-  { key: 'dealers', labelKey: 'nav.shop', Icon: Store },
-  { key: 'assistant', labelKey: 'nav.assistant', Icon: Sparkles },
-  { key: 'chat', labelKey: 'nav.chat', Icon: MessageCircle },
-  { key: 'community', labelKey: 'nav.community', Icon: Users },
+type BarTab = Exclude<TabKey, 'assistant'>;
+
+const TABS: ReadonlyArray<{ key: BarTab; labelKey: MessageKey }> = [
+  { key: 'home', labelKey: 'nav.home' },
+  { key: 'dealers', labelKey: 'nav.shop' },
+  { key: 'chat', labelKey: 'nav.chat' },
+  { key: 'community', labelKey: 'nav.community' },
 ];
 
 export function AppTabBar({
   value,
   onChange,
+  cartCount,
+  onOpenCart,
 }: {
   value: TabKey;
   onChange: (key: TabKey) => void;
+  cartCount: number;
+  onOpenCart: () => void;
 }) {
   const { t } = useLocale();
+
+  const tabButton = ({ key, labelKey }: { key: BarTab; labelKey: MessageKey }) => {
+    const active = key === value;
+    return (
+      <li key={key}>
+        <button
+          type="button"
+          onClick={() => onChange(key)}
+          aria-current={active ? 'page' : undefined}
+          className={`flex h-16 w-full flex-col items-center justify-center gap-1 text-caption font-medium ${
+            active ? 'text-brand' : 'text-muted-foreground'
+          }`}
+        >
+          <TabGlyph tab={key} filled={active} />
+          {t(labelKey)}
+        </button>
+      </li>
+    );
+  };
 
   return (
     <nav
@@ -43,53 +63,32 @@ export function AppTabBar({
       className="relative border-t border-border bg-background pb-[env(safe-area-inset-bottom)]"
     >
       <ul className="grid grid-cols-5">
-        {TABS.map(({ key, labelKey, Icon }) => {
-          const active = key === value;
-          const label = t(labelKey);
+        {TABS.slice(0, 2).map(tabButton)}
 
-          if (key === 'assistant') {
-            return (
-              <li key={key} className="flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => onChange(key)}
-                  aria-label={label}
-                  aria-current={active ? 'page' : undefined}
-                  className={`-mt-6 grid size-14 place-items-center rounded-full text-brand-foreground shadow-[0_8px_20px_-6px_rgba(23,22,18,0.5)] ring-4 ring-background ${
-                    active ? 'bg-brand' : 'bg-brand/85'
-                  }`}
-                >
-                  <Icon
-                    className="size-6"
-                    fill={active ? 'currentColor' : 'none'}
-                    aria-hidden
-                  />
-                </button>
-              </li>
-            );
-          }
+        {/* The cart is a nav item like the other four: same height, same label,
+            same glyph size. Only the badge is extra, and it sits on the bag
+            rather than giving the slot a shape of its own. */}
+        <li>
+          <button
+            id="cart-target"
+            type="button"
+            onClick={onOpenCart}
+            aria-label={cartCount > 0 ? t('cart.openWith', { count: cartCount }) : t('cart.open')}
+            className="flex h-16 w-full flex-col items-center justify-center gap-1 text-caption font-medium text-muted-foreground motion-safe:transition-transform motion-safe:active:scale-95"
+          >
+            <span className="relative grid place-items-center">
+              <ShoppingBag className="size-5" strokeWidth={1.8} aria-hidden />
+              {cartCount > 0 ? (
+                <span className="absolute -top-1.5 -end-2 grid min-w-4 place-items-center rounded-full bg-brand px-1 text-caption font-semibold leading-4 text-brand-foreground tabular-nums">
+                  {cartCount}
+                </span>
+              ) : null}
+            </span>
+            {t('cart.open')}
+          </button>
+        </li>
 
-          return (
-            <li key={key}>
-              <button
-                type="button"
-                onClick={() => onChange(key)}
-                aria-current={active ? 'page' : undefined}
-                className={`flex h-16 w-full flex-col items-center justify-center gap-1 text-caption font-medium ${
-                  active ? 'text-brand' : 'text-muted-foreground'
-                }`}
-              >
-                {/* Idle is the outlined glyph; active is the same shape filled.
-                    Home, Shop, Chat and Community are drawn once and rendered
-                    stroked or filled, so the silhouette never changes — the
-                    details (door, window, dots, the gap between people) become
-                    negative space when it fills instead of vanishing. */}
-                <TabGlyph tab={key} filled={active} />
-                {label}
-              </button>
-            </li>
-          );
-        })}
+        {TABS.slice(2).map(tabButton)}
       </ul>
     </nav>
   );

@@ -1,6 +1,9 @@
 import { Capacitor } from '@capacitor/core';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { CartProvider, useCart } from '@/cart/CartProvider';
+import { CartScreen } from '@/cart/CartScreen';
 import { AppTabBar, type TabKey } from '@/components/AppTabBar';
+import { Sparkles } from 'lucide-react';
 import { ImagePreviewProvider } from '@/components/ImageViewer';
 import { onNotificationScreen } from '@/lib/notificationScreen';
 import { Toaster } from '@/components/ui/sonner';
@@ -81,6 +84,8 @@ type View =
   | 'creditScore'
   /* Buy Product, opened from a shop, a product, an order or a chat. */
   | 'buyProduct'
+  /* The cart, a full page: the same order form as Buy Product, without a shelf. */
+  | 'cart'
   /* The shop picker that starts a purchase from Home. */
   | 'chooseDealer'
   /*
@@ -186,7 +191,9 @@ export function App({ services }: { services?: Services } = {}) {
                               product picture and a chat attachment all open the
                               same way, wherever they were tapped. */}
                           <ImagePreviewProvider>
-                            <Shell />
+                            <CartProvider>
+                              <Shell />
+                            </CartProvider>
                           </ImagePreviewProvider>
                         </AiCreditsProvider>
                       </SpeechProvider>
@@ -225,12 +232,14 @@ function Shell() {
    * from Profile would lose their place.
    */
   const [locationReturn, setLocationReturn] = useState<View>('tabs');
+  /* The cart the nav bar draws its badge from. */
+  const cart = useCart();
   /*
    * Which half of the Shop tab is showing. It lives here so it survives a trip
    * into a dealer or a product page — those are pushed screens, and the list under
    * them is unmounted while they are open.
    */
-  const [shopSection, setShopSection] = useState<'products' | 'dealers'>('dealers');
+  const [shopSection, setShopSection] = useState<'products' | 'dealers'>('products');
   /* Where Buy Product returns to, and what it is buying. */
   const [buyTarget, setBuyTarget] = useState<BuyProductTarget | null>(null);
   const [buyReturn, setBuyReturn] = useState<View>('tabs');
@@ -556,6 +565,15 @@ function Shell() {
           />
         ) : null}
 
+        {view === 'cart' ? (
+          <CartScreen
+            onBack={() => setView('tabs')}
+            onDone={() => {
+              setView('orders');
+            }}
+          />
+        ) : null}
+
         {view === 'chooseDealer' ? (
           <ChooseDealerScreen
             onBack={() => setView('tabs')}
@@ -659,9 +677,7 @@ function Shell() {
               onBack={closeDetail}
               onOpenChat={openThread}
               onOpenProduct={openProduct}
-              onBuyProduct={({ dealerId, shopName }) =>
-                openBuy({ dealerId, shopName }, 'tabs')
-              }
+              onOpenCart={() => setView('cart')}
             />
           ) : (
             <ProductDetailScreen
@@ -695,7 +711,6 @@ function Shell() {
           <DealersScreen
             section={shopSection}
             onSectionChange={setShopSection}
-            onOpenChat={openThread}
             onOpenShopChat={(shopId, name, phone) => {
               openThread(shopId, name, phone);
               setTab('chat');
@@ -724,6 +739,19 @@ function Shell() {
         {view === 'tabs' && detail === null && tab === 'community' ? <CommunityScreen /> : null}
       </main>
 
+      {/* The assistant, floating over every tab on the right, where the cart
+          used to sit. It is not a tab any more, so it keeps its own place. */}
+      {view === 'tabs' && detail === null && tab !== 'assistant' ? (
+        <button
+          type="button"
+          aria-label={t('nav.assistant')}
+          onClick={() => setTab('assistant')}
+          className="absolute bottom-20 end-4 z-30 grid size-14 place-items-center rounded-full bg-brand text-brand-foreground shadow-[0_10px_24px_-8px_rgba(23,22,18,0.55)] ring-4 ring-background motion-safe:transition-transform motion-safe:active:scale-95"
+        >
+          <Sparkles className="size-6" aria-hidden />
+        </button>
+      ) : null}
+
       {/* A downloaded update waits here until the farmer says yes: see
           `AppUpdateNotice` and `services/liveUpdate.ts`. */}
       <AppUpdateNotice />
@@ -745,15 +773,21 @@ function Shell() {
       {/* The assistant and an open conversation both take the whole screen: a bar
           under a composer is a form, and a conversation with a shop is somewhere
           the farmer goes to write, not somewhere to switch tabs. */}
-      {view === 'tabs' &&
+      {/* The bar stays under the cart too: opening the basket is a place in the
+          app, not a modal over it, so the farmer can leave it the same way they
+          left any other page. */}
+      {(view === 'tabs' || view === 'cart') &&
       detail === null &&
       tab !== 'assistant' &&
       !(tab === 'chat' && chat.openThreadKey !== null) ? (
         <AppTabBar
           value={tab}
+          cartCount={cart.count}
+          onOpenCart={() => setView('cart')}
           onChange={(next) => {
             if (next !== 'chat') chat.closeThread();
             setTab(next);
+            setView('tabs');
           }}
         />
       ) : null}

@@ -3,6 +3,7 @@ import {
   Check,
   Map as MapIcon,
   MessageCircle,
+  Plus,
   Search,
   ShieldCheck,
 } from 'lucide-react';
@@ -11,7 +12,14 @@ import { toast } from 'sonner';
 
 import { EmptyState, ErrorState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from '@/components/ui/sheet';
 import {
   MAX_RADIUS_KM,
   PROFILE_AREA,
@@ -21,6 +29,8 @@ import {
   tagLabel,
   type DealerTag,
 } from '@/data/dealers';
+import { useCart } from '@/cart/CartProvider';
+import { flyToCart } from '@/cart/fly';
 import { useLocale } from '@/i18n/LocaleProvider';
 import { useLocation } from '@/location/LocationProvider';
 import type { MessageKey } from '@/i18n/catalog';
@@ -83,7 +93,6 @@ const FILTERS: ReadonlyArray<{ id: FilterId; labelKey: MessageKey }> = [
 ];
 
 export function DealersScreen({
-  onOpenChat,
   onOpenShopChat,
   onOpenSearch,
   onOpenLocationSearch,
@@ -92,7 +101,6 @@ export function DealersScreen({
   section,
   onSectionChange,
 }: {
-  onOpenChat: (dealerKey: string) => void;
   /**
    * Opens the conversation with one shop on the dealer's own platform.
    *
@@ -132,7 +140,7 @@ export function DealersScreen({
    * product opened in the shelf used to land the farmer on the dealer list, because
    * the section had reset to its default while they were away.
    */
-  const [ownSection, setOwnSection] = useState<'products' | 'dealers'>('dealers');
+  const [ownSection, setOwnSection] = useState<'products' | 'dealers'>('products');
   const shopSection = section ?? ownSection;
   const setShopSection = onSectionChange ?? setOwnSection;
 
@@ -146,6 +154,8 @@ export function DealersScreen({
   const location = useLocation();
   /* The dealer's own platform, which is where a shop actually exists. */
   const shopApi = useShopApi();
+  /* The basket the cart button in the shell shows. */
+  const cart = useCart();
   /* The shop being opened, so its row can say so while the platform answers. */
   const [shopBusy, setShopBusy] = useState<string | null>(null);
 
@@ -582,7 +592,7 @@ export function DealersScreen({
           {/* The shelf's chips: All, open counters, and the categories a shop
               files its stock under. */}
           <ul className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {FILTERS.map(({ id, labelKey }) => {
+            {FILTERS.filter(({ id }) => id !== 'open').map(({ id, labelKey }) => {
               const active = id === productFilter;
               return (
                 <li key={id} className="shrink-0">
@@ -710,13 +720,39 @@ export function DealersScreen({
                         </span>
                       </button>
 
+                      {/* The one action a shelf row has: put the bag aside.
+                          The picture leaves the row and lands in the cart, so
+                          the tap is confirmed where the farmer is looking. */}
                       <button
                         type="button"
-                        onClick={() => onOpenChat(hit.dealerId)}
-                        aria-label={t('dealers.chatAria', { name })}
-                        className="grid size-9 shrink-0 place-items-center rounded-full bg-muted"
+                        onClick={(event) => {
+                          const picture = event.currentTarget
+                            .closest('li')
+                            ?.querySelector('img');
+                          const outcome = cart.add({
+                            dealerId: hit.dealerId,
+                            dealerName: name,
+                            productId: hit.product.id,
+                            name: hit.product.name,
+                            packSize: hit.product.packSize,
+                            imageUrl: hit.product.imageUrl ?? null,
+                            unitPrice: hit.product.unitPrice,
+                          });
+                          flyToCart(
+                            picture?.getBoundingClientRect() ?? null,
+                            hit.product.imageUrl ?? null,
+                            initialsOf(hit.product.name),
+                          );
+                          toast.success(
+                            outcome === 'new-shop'
+                              ? t('cart.newShop', { name })
+                              : t('cart.added', { name: hit.product.name }),
+                          );
+                        }}
+                        aria-label={t('cart.add', { name: hit.product.name })}
+                        className="grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground motion-safe:transition-transform motion-safe:active:scale-95"
                       >
-                        <MessageCircle className="size-4" aria-hidden />
+                        <Plus className="size-4" aria-hidden />
                       </button>
                     </li>
                   );
@@ -897,6 +933,18 @@ function SearchSettingsSheet({
             </ul>
           </section>
         </div>
+
+        {/* A way out at the foot of the sheet, a full 48px clear of the content
+            above it and of the screen's edge below. */}
+        <SheetClose asChild>
+          <button
+            type="button"
+            aria-label={t('location.sheetCloseAria')}
+            className="mx-4 mb-12 mt-12 flex h-11 w-[calc(100%-2rem)] items-center justify-center rounded-full bg-muted text-body font-medium"
+          >
+            {t('cart.close')}
+          </button>
+        </SheetClose>
       </SheetContent>
     </Sheet>
   );

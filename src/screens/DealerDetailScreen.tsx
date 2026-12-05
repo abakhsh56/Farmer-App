@@ -5,10 +5,14 @@ import {
   MessageCircle,
   Package,
   Phone,
+  Plus,
   ShieldCheck,
+  ShoppingBag,
   TriangleAlert,
 } from 'lucide-react';
 import { useState } from 'react';
+import { useCart } from '@/cart/CartProvider';
+import { flyToCart } from '@/cart/fly';
 import { useImageViewer } from '@/components/ImageViewer';
 import { toast } from 'sonner';
 import { SectionLabel } from '@/components/SectionLabel';
@@ -43,7 +47,8 @@ type Props = {
   onOpenChat: (dealerId: string) => void;
   onOpenProduct: (target: { canonicalProductId: string; dealerId: string }) => void;
   /** Opens the shop's shelf for a purchase request. */
-  onBuyProduct: (target: { dealerId: string; shopName: string; productId?: string | null }) => void;
+  /** Opens the cart page, where the bag the farmer has filled is waiting. */
+  onOpenCart: () => void;
 };
 
 /**
@@ -73,7 +78,13 @@ type Props = {
  *  · A listing whose projection is stale says so once, at the top of the list,
  *    rather than dressing every row as if it were this morning's count.
  */
-export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct, onBuyProduct }: Props) {
+export function DealerDetailScreen({
+  dealerId,
+  onBack,
+  onOpenChat,
+  onOpenProduct,
+  onOpenCart,
+}: Props) {
   const { t, locale } = useLocale();
   const location = useLocation();
   const openImage = useImageViewer().open;
@@ -84,6 +95,7 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
   const visits = useVisits();
   const { requestIdentity } = useSession();
   const [tab, setTab] = useState<'products' | 'about'>('products');
+  const cart = useCart();
   /*
    * When this page is the shop the farmer is actually connected to, a visit ask is
    * a row in that shop's own backend, not a request in this phone's local book.
@@ -429,12 +441,9 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
 
           {/* The two things a farmer came to do. */}
           <div className="mt-3 flex gap-2">
-            <Button
-              className="h-11 flex-1 rounded-full"
-              onClick={() => onBuyProduct({ dealerId: entry.id, shopName: name })}
-            >
-              <Package className="size-4" aria-hidden />
-              {t('orders.buy.title')}
+            <Button className="h-11 flex-1 rounded-full" onClick={onOpenCart}>
+              <ShoppingBag className="size-4" aria-hidden />
+              {t('cart.title')}
             </Button>
             <Button
               variant="outline"
@@ -563,15 +572,42 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
                       </span>
                     </span>
                   </button>
+                  {/* One tap puts this bag in the cart, and the picture leaves
+                      the card and lands in the cart button to say so. The old
+                      button opened a basket the farmer then had to fill again. */}
                   <div className="px-2.5 pb-2.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        onBuyProduct({ dealerId: entry.id, shopName: name, productId: product.id })
-                      }
-                      className="h-8 w-full rounded-full bg-brand-soft text-caption font-medium text-brand"
+                      onClick={(event) => {
+                        const picture = event.currentTarget
+                          .closest('li')
+                          ?.querySelector('img');
+                        const outcome = cart.add({
+                          dealerId: entry.id,
+                          dealerName: name,
+                          productId: product.id,
+                          name: product.name,
+                          brand: product.brand,
+                          packSize: product.packSize,
+                          imageUrl: product.imageUrl ?? null,
+                          unitPrice: product.unitPrice,
+                        });
+                        flyToCart(
+                          picture?.getBoundingClientRect() ?? null,
+                          product.imageUrl ?? null,
+                          initialsOf(product.name),
+                        );
+                        toast.success(
+                          outcome === 'new-shop'
+                            ? t('cart.newShop', { name })
+                            : t('cart.added', { name: product.name }),
+                        );
+                      }}
+                      aria-label={t('cart.add', { name: product.name })}
+                      className="flex h-8 w-full items-center justify-center gap-1 rounded-full bg-brand-soft text-caption font-medium text-brand motion-safe:transition-transform motion-safe:active:scale-95"
                     >
-                      {t('orders.buy.title')}
+                      <Plus className="size-3.5" aria-hidden />
+                      {t('cart.addShort')}
                     </button>
                   </div>
                 </li>
