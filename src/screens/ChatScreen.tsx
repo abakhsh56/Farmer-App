@@ -29,10 +29,12 @@ import { useShopApi } from '@/shop/ShopApiProvider';
 import {
   RequestCard,
   ShopDecisionCard,
+  orderIdOf,
   requestTimeline,
   type RequestItem,
 } from '@/shop/ChatRequestCards';
-import { OrderCards } from '@/orders/OrderWidgets';
+import { OrderWidget } from '@/orders/OrderWidgets';
+import { useOrders } from '@/orders/OrdersProvider';
 import type { Order } from '@/orders/store';
 import { ShopConnectSheet, ShopRequestSheet } from '@/shop/ShopRequestSheet';
 import { PhotoBubble } from '@/chat/PhotoBubble';
@@ -100,6 +102,7 @@ export function ChatScreen({
   const { t } = useLocale();
   const { requestIdentity } = useSession();
   const chat = useChat();
+  const orders = useOrders();
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
   /*
@@ -353,11 +356,14 @@ export function ChatScreen({
    */
   const threadScroll = useRef<HTMLDivElement | null>(null);
   const openMessageCount = chat.openThreadKey ? chat.messages(chat.openThreadKey).length : 0;
+  /* Orders are rows in the flow now, so a thread that gains one should follow it
+     down exactly like it follows a new message. */
+  const openOrderCount = chat.openThreadKey ? orders.forShop(chat.openThreadKey).length : 0;
   useEffect(() => {
     const node = threadScroll.current;
     if (!node) return;
     node.scrollTop = node.scrollHeight;
-  }, [chat.openThreadKey, openMessageCount]);
+  }, [chat.openThreadKey, openMessageCount, openOrderCount]);
 
   /**
    * Opens one conversation, at the shop network first.
@@ -401,12 +407,25 @@ export function ChatScreen({
   }, [chat.live, chat.openThreadKey, shop.threads]);
 
   const rows = useMemo(() => {
-    type Row = { key: string; at: number; message?: ChatMessage; request?: RequestItem };
+    type Row = {
+      key: string;
+      at: number;
+      message?: ChatMessage;
+      request?: RequestItem;
+      order?: Order;
+    };
     const list: Row[] = [];
     /* A message the shop has not dated yet keeps its place after the last dated one
        instead of jumping to 1970. */
     let last = 0;
     (openMessages ?? []).forEach((message, index) => {
+      /*
+       * The credit request the order flow sends is also echoed back as a message.
+       * Its words carry the order id, and the order card already shows the same
+       * basket — drawing both was an order in a widget and the same order in a
+       * text bubble.
+       */
+      if (orderIdOf(message.text)) return;
       const parsed = message.sentAt ? Date.parse(message.sentAt) : Number.NaN;
       if (Number.isFinite(parsed)) last = parsed;
       list.push({
@@ -416,8 +435,16 @@ export function ChatScreen({
       });
     });
     for (const item of threadRequests) list.push({ key: item.key, at: item.at, request: item });
+    /* Orders take their place at the moment they were placed, so a message sent
+       after the request appears below it and the request moves up like any other
+       line of the conversation. */
+    if (chat.live && chat.openThreadKey) {
+      for (const order of orders.forShop(chat.openThreadKey)) {
+        list.push({ key: `o-${order.id}`, at: order.createdAt, order });
+      }
+    }
     return list.sort((a, b) => a.at - b.at);
-  }, [openMessages, threadRequests]);
+  }, [chat.live, chat.openThreadKey, openMessages, orders, threadRequests]);
 
   if (chat.openThreadKey !== null) {
     const dealerId = chat.openThreadKey;
@@ -635,7 +662,7 @@ export function ChatScreen({
                 return (
                   <div
                     key={row.key}
-                    className={`flex ${item.side === 'farmer' ? 'justify-end' : 'justify-start'}`}
+                    className={`flex flex-col gap-1 ${item.side === 'farmer' ? 'items-end' : 'items-start'}`}
                   >
                     <div className="w-[86%] max-w-[86%]">
                       {item.side === 'farmer' ? (
@@ -644,6 +671,18 @@ export function ChatScreen({
                         <ShopDecisionCard item={item} />
                       )}
                     </div>
+                    <RowClock at={item.at} />
+                  </div>
+                );
+              }
+              if (row.order) {
+                const order = row.order;
+                return (
+                  <div key={row.key} className="flex flex-col items-end gap-1">
+                    <div className="w-full">
+                      <OrderWidget order={order} onEdit={onEditOrder} />
+                    </div>
+                    <RowClock at={order.createdAt} />
                   </div>
                 );
               }
@@ -742,11 +781,6 @@ export function ChatScreen({
               {t('chat.thread.empty')}
             </p>
           )}
-
-          {/* The orders placed with this shop, in the conversation they were
-              placed in. The dealer's answer is a card too, so a counteroffer is
-              answered where it can be read beside the request it changes. */}
-          {chat.live ? <OrderCards shopId={dealerId} onEdit={onEditOrder} /> : null}
         </div>
 
         {recorderMessage ? (
@@ -1133,6 +1167,15 @@ function listStamp(
 }
 
 /** The shop's own clock for a message, or `null` when it did not send one. */
+/** The time under a request or order row, like the time under a message. */
+function RowClock({ at }: { at: number }) {
+  const time = clockOf(new Date(at).toISOString());
+  if (!time) return null;
+  return (
+    <span className="px-1 text-caption tabular-nums text-muted-foreground">{time}</span>
+  );
+}
+
 function clockOf(value?: string | null): string | null {
   if (!value) return null;
   const date = new Date(value);

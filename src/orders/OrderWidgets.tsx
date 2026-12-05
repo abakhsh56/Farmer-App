@@ -43,27 +43,6 @@ const STATUS_TONE: Record<OrderStatus, string> = {
   completed: 'bg-brand-soft text-brand',
 };
 
-export function OrderCards({
-  shopId,
-  onEdit,
-}: {
-  shopId: string;
-  /** Opens the order form for a request the shop has not answered yet. */
-  onEdit?: (order: Order) => void;
-}) {
-  const orders = useOrders();
-  const rows = orders.forShop(shopId);
-  if (rows.length === 0) return null;
-
-  return (
-    <section className="space-y-2 pt-3" aria-label="orders">
-      {rows.map((order) => (
-        <OrderWidget key={order.id} order={order} onEdit={onEdit} />
-      ))}
-    </section>
-  );
-}
-
 /** The payment, credit and outstanding rows shared by the card and its sheet. */
 function PaymentRows({ order }: { order: Order }) {
   const { t, locale } = useLocale();
