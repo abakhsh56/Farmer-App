@@ -35,7 +35,7 @@ import { useVisits } from '@/visits/VisitProvider';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { LOCALE_REGISTRY, type Locale } from '@/i18n/locales';
-import { formatMoney, formatNumber, formatRelativeTime, intlLocale } from '@/i18n/format';
+import { formatMoney, formatNumber, intlLocale } from '@/i18n/format';
 import { useLocation } from '@/location/LocationProvider';
 import type { Verdict } from '@/scan/analyze';
 import { useServices } from '@/services/registry';
@@ -1077,10 +1077,6 @@ function summarise(
       reading.data.windKph === null
         ? null
         : t('agent.value.wind', { value: formatNumber(reading.data.windKph, locale) }),
-      t('agent.source', {
-        source: reading.sourceLabel,
-        age: formatRelativeTime(reading.observedAt, Date.now(), t),
-      }),
     ].filter(Boolean);
 
     return { text, detail: numbers.join(' · '), kind: 'weather' };
@@ -1335,11 +1331,6 @@ function LiveReply({ outcome }: { outcome: Live }) {
             ))}
           </dl>
         )}
-        <Source
-          label={reading.sourceLabel}
-          age={formatRelativeTime(reading.observedAt, Date.now(), t)}
-          stale={reading.freshness !== 'fresh'}
-        />
       </>
     );
   }
@@ -1384,11 +1375,6 @@ function LiveReply({ outcome }: { outcome: Live }) {
             })}
           </ul>
         ) : null}
-        <Source
-          label={reply.source}
-          age={formatRelativeTime(reply.observedAt, Date.now(), t)}
-          stale={reply.failed}
-        />
       </>
     );
   }
@@ -1428,7 +1414,6 @@ function LiveReply({ outcome }: { outcome: Live }) {
             );
           })}
         </ul>
-        <Source label={reply.source} age={formatRelativeTime(reply.observedAt, Date.now(), t)} />
       </>
     );
   }
@@ -1558,17 +1543,3 @@ function ExpertCta() {
   );
 }
 
-/** Where a reading came from, and how old it is. */
-function Source({ label, age, stale }: { label: string; age: string; stale?: boolean }) {
-  const { t } = useLocale();
-  return (
-    <p
-      className={`mt-2 flex items-center gap-1.5 text-caption ${
-        stale ? 'text-amber-700 dark:text-amber-100' : 'text-muted-foreground'
-      }`}
-    >
-      {stale ? <TriangleAlert className="size-3 shrink-0" aria-hidden /> : null}
-      {t('agent.source', { source: label, age })}
-    </p>
-  );
-}

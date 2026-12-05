@@ -1,16 +1,16 @@
-import { CalendarClock, Check, ChevronLeft, Mic, Minus, Package, Plus, ShieldCheck, Trash2, Wallet } from 'lucide-react';
+import { Check, ChevronLeft, Mic, Minus, Package, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { EmptyState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
-import { DateField } from '@/components/ui/date-field';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { formatMoney } from '@/i18n/format';
 import { useDealerProducts } from '@/services/hooks';
 import { useSession } from '@/session/SessionProvider';
 import { useOrders } from '@/orders/OrdersProvider';
-import { addDaysISO, lineTotal, todayISO, type OrderDraft, type OrderLine } from '@/orders/store';
+import { OrderTermsFields, orderTermsError, orderTermsAmounts } from '@/orders/OrderTerms';
+import { lineTotal, type OrderDraft, type OrderLine } from '@/orders/store';
 import { useShopApi } from '@/shop/ShopApiProvider';
 import { VoiceComposer, useRecorderFailureText } from '@/chat/VoiceComposer';
 import { useVoiceRecorder, type PendingRecording } from '@/chat/useVoiceRecorder';
@@ -102,8 +102,7 @@ export function BuyProductScreen({
     .map((line) => ({ ...line, quantity: quantity[line.productId] ?? 0 }));
 
   const total = selected.reduce((sum, line) => sum + lineTotal(line), 0);
-  const upfront = Math.max(0, Math.min(total, Math.round(Number(paidNow) || 0)));
-  const remaining = Math.max(0, total - upfront);
+  const { upfront, remaining } = orderTermsAmounts(total, paidNow);
   const canPay = (line: OrderLine) => line.unitPrice > 0;
 
   const toggle = (line: OrderLine) => {
@@ -141,19 +140,10 @@ export function BuyProductScreen({
       setError('orders.error.unpriced');
       return;
     }
-    if (method === 'credit') {
-      if (upfront <= 0 || upfront >= total) {
-        setError('orders.error.upfront');
-        return;
-      }
-      if (!dueDate) {
-        setError('orders.error.due');
-        return;
-      }
-      if (dueDate <= todayISO()) {
-        setError('orders.error.duePast');
-        return;
-      }
+    const termsError = orderTermsError({ method, paidNow, dueDate }, total);
+    if (termsError) {
+      setError(termsError);
+      return;
     }
 
     const draft: OrderDraft = {
@@ -323,156 +313,82 @@ export function BuyProductScreen({
       {/* Payment and the total only exist once there is something to pay for. */}
       {selected.length > 0 ? (
         <>
-      <section className="mt-5 px-4">
-        <p className="text-overline uppercase text-muted-foreground">{t('orders.buy.payment')}</p>
-        <div role="tablist" aria-label={t('orders.buy.payment')} className="mt-2 grid grid-cols-2 gap-2">
-          {(
-            [
-              { id: 'full' as const, label: t('orders.pay.full'), note: t('orders.pay.fullNote') },
-              { id: 'credit' as const, label: t('orders.pay.credit'), note: t('orders.pay.creditNote') },
-            ]
-          ).map((option) => {
-            const active = method === option.id;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  setMethod(option.id);
-                  setError(null);
-                }}
-                className={`rounded-lg border p-3 text-start ${
-                  active ? 'border-brand bg-brand-soft' : 'border-border bg-card'
-                }`}
-              >
-                <span className="flex items-center gap-1.5 text-body-sm font-medium">
-                  {option.id === 'full' ? (
-                    <Wallet className="size-3.5 text-brand" aria-hidden />
-                  ) : (
-                    <CalendarClock className="size-3.5 text-brand" aria-hidden />
-                  )}
-                  {option.label}
-                </span>
-                <span className="mt-0.5 block text-caption text-muted-foreground">{option.note}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {method === 'credit' ? (
-          <div className="mt-3 space-y-3 rounded-lg border border-border bg-card p-3.5">
-            <div>
-              <label className="block text-caption text-muted-foreground" htmlFor="paid-now">
-                {t('orders.buy.paidNow')}
-              </label>
-              <input
-                id="paid-now"
-                inputMode="decimal"
-                value={paidNow}
-                onChange={(event) => setPaidNow(event.target.value)}
-                placeholder="0"
-                className="mt-1 h-11 w-full rounded-md bg-muted px-3.5 text-body tabular-nums"
-              />
-            </div>
-
-            <div>
-              <label className="block text-caption text-muted-foreground" htmlFor="due-date">
-                {t('orders.buy.dueDate')}
-              </label>
-              <DateField
-                id="due-date"
-                value={dueDate}
-                min={addDaysISO(1)}
-                onChange={(next) => {
-                  setDueDate(next);
-                  setError(null);
-                }}
-                ariaLabel={t('orders.buy.dueDate')}
-              />
-            </div>
-
-            <div className="flex items-center justify-between rounded-md bg-muted px-3 py-2.5">
-              <span className="text-caption text-muted-foreground">{t('orders.credit')}</span>
-              <span className="text-body font-medium tabular-nums">
-                {formatMoney(remaining, locale, t)}
-              </span>
-            </div>
-          </div>
-        ) : null}
-
-        {/* A note is optional, and it is the same field for cash and credit. The
-            microphone records a voice note that travels in the shop's chat. */}
-        <div className="mt-3">
-          <label className="block text-caption text-muted-foreground" htmlFor="order-note">
-            {t('orders.note.label')}
-          </label>
-          <div className="relative mt-1">
-            <textarea
-              id="order-note"
-              rows={3}
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-              placeholder={t('orders.note.placeholder')}
-              className="min-h-20 w-full resize-none rounded-md bg-muted px-3.5 py-2.5 pb-11 text-body"
-            />
-            {canRecord && !voice ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setVoice(null);
-                  void recorder.start();
-                }}
-                aria-label={t('orders.note.voice')}
-                className="absolute bottom-2 end-2 grid size-9 place-items-center rounded-full bg-brand-soft text-brand"
-              >
-                <Mic className="size-4" aria-hidden />
-              </button>
+            <OrderTermsFields
+        total={total}
+        method={method}
+        paidNow={paidNow}
+        dueDate={dueDate}
+        note={note}
+        onMethod={(next) => {
+          setMethod(next);
+          setError(null);
+        }}
+        onPaidNow={setPaidNow}
+        onDueDate={(next) => {
+          setDueDate(next);
+          setError(null);
+        }}
+        onNote={setNote}
+        idPrefix="buy"
+        noteAction={
+          canRecord && !voice ? (
+            <button
+              type="button"
+              onClick={() => {
+                setVoice(null);
+                void recorder.start();
+              }}
+              aria-label={t('orders.note.voice')}
+              className="absolute bottom-2 end-2 grid size-9 place-items-center rounded-full bg-brand-soft text-brand"
+            >
+              <Mic className="size-4" aria-hidden />
+            </button>
+          ) : null
+        }
+        noteExtra={
+          <>
+            {recorder.status !== 'idle' ? (
+              <div className="mt-2 overflow-hidden rounded-md border border-border">
+                <VoiceComposer
+                  status={recorder.status}
+                  durationMs={recorder.durationMs}
+                  recording={recorder.recording}
+                  onSendNow={() => recorder.stop()}
+                  onCancel={recorder.cancel}
+                  onSend={attach}
+                />
+              </div>
             ) : null}
-          </div>
 
-          {recorder.status !== 'idle' ? (
-            <div className="mt-2 overflow-hidden rounded-md border border-border">
-              <VoiceComposer
-                status={recorder.status}
-                durationMs={recorder.durationMs}
-                recording={recorder.recording}
-                onSendNow={() => recorder.stop()}
-                onCancel={recorder.cancel}
-                onSend={attach}
-              />
-            </div>
-          ) : null}
+            {voice ? (
+              <div className="mt-2 flex items-center gap-2 rounded-md bg-muted px-3 py-2">
+                <span className="grid size-8 shrink-0 place-items-center rounded-full bg-brand-soft text-brand">
+                  <Mic className="size-4" aria-hidden />
+                </span>
+                <span className="flex-1 text-body-sm">
+                  {t('orders.note.voiceReady', { duration: formatDuration(voice.durationMs) })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setVoice(null)}
+                  aria-label={t('chat.voice.cancel')}
+                  className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground"
+                >
+                  <Trash2 className="size-4" aria-hidden />
+                </button>
+              </div>
+            ) : null}
 
-          {voice ? (
-            <div className="mt-2 flex items-center gap-2 rounded-md bg-muted px-3 py-2">
-              <span className="grid size-8 shrink-0 place-items-center rounded-full bg-brand-soft text-brand">
-                <Mic className="size-4" aria-hidden />
-              </span>
-              <span className="flex-1 text-body-sm">
-                {t('orders.note.voiceReady', { duration: formatDuration(voice.durationMs) })}
-              </span>
-              <button
-                type="button"
-                onClick={() => setVoice(null)}
-                aria-label={t('chat.voice.cancel')}
-                className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground"
-              >
-                <Trash2 className="size-4" aria-hidden />
-              </button>
-            </div>
-          ) : null}
+            {recorderError ? (
+              <p role="status" className="mt-1 text-caption text-amber-700 dark:text-amber-100">
+                {recorderError}
+              </p>
+            ) : null}
+          </>
+        }
+      />
 
-          {recorderError ? (
-            <p role="status" className="mt-1 text-caption text-amber-700 dark:text-amber-100">
-              {recorderError}
-            </p>
-          ) : null}
-        </div>
-      </section>
-
-      <section className="mt-5 px-4">
+<section className="mt-5 px-4">
         <div className="rounded-lg border border-border bg-card p-3.5">
           <p className="text-caption text-muted-foreground">{t('orders.buy.summary')}</p>
           <ul className="mt-1.5 space-y-1">

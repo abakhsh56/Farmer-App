@@ -43,6 +43,8 @@ const openProfile = async () => {
 
 const openDealer = async (name: string) => {
   await userEvent.click(screen.getByRole('button', { name: 'Shop' }));
+  /* The shelf is the shop's first tab; the counters are the second. */
+  await userEvent.click(screen.getByRole('tab', { name: 'Dealers' }));
   await userEvent.click(await screen.findByRole('button', { name: new RegExp(`^${name}`) }, READY));
 };
 

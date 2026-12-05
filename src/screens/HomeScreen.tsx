@@ -31,6 +31,7 @@ import {
   formatWeekdayDate,
 } from '@/i18n/format';
 import { useLocation } from '@/location/LocationProvider';
+import { SearchSettingsSheet } from '@/location/SearchSettingsSheet';
 import { initialsOf } from '@/lib/initials';
 import { useCommunity } from '@/community/CommunityProvider';
 import { ME, PLACES, type TopicId } from '@/data/community';
@@ -411,13 +412,17 @@ export function HomeScreen({
             farmer changes that area. It is labelled with both what it opens and
             what it currently holds, because a name alone would not say that.
           */}
+          <SearchSettingsSheet
+            radius={location.radiusKm}
+            onChangeRadius={location.setRadiusKm}
+            onOpenLocationSearch={onOpenLocationSearch}
+            trigger={
           <button
             type="button"
             aria-label={`${t('location.title')}: ${
               location.placeLabel ||
               (location.status === 'restoring' ? t('location.restoring') : t('location.none'))
             }`}
-            onClick={onOpenLocationSearch}
             className="mt-0.5 flex max-w-full items-center gap-1 text-label text-muted-foreground"
           >
             <MapPin className="size-3.5 shrink-0" aria-hidden />
@@ -431,6 +436,8 @@ export function HomeScreen({
               </span>
             ) : null}
           </button>
+            }
+          />
         </div>
 
         <NotificationBell />
@@ -566,13 +573,6 @@ export function HomeScreen({
                 <p className="text-lead leading-snug">{t(advisory.titleKey, advisory.values)}</p>
                 <p className="mt-0.5 text-body-sm leading-relaxed text-white/75">
                   {t(advisory.bodyKey, advisory.values)}
-                </p>
-                {/* Evidence, on every item: which source, and how old. */}
-                <p className="mt-1 text-caption text-white/60">
-                  {t('advisory.source', {
-                    source: advisory.source || t('source.weather'),
-                    age: formatRelativeTime(advisory.observedAt, now, t),
-                  })}
                 </p>
               </div>
             ))}
@@ -811,7 +811,14 @@ export function HomeScreen({
         </SectionLabel>
 
         {watchRows.length === 0 ? (
-          <p className="mt-2 text-body-sm text-muted-foreground">{t('home.watch.empty')}</p>
+          /* The same row the section uses when it has news, holding the empty
+             state: a bare line under a heading read as a loading fault. */
+          <div className="mt-2 flex items-start gap-3 rounded-lg border border-border bg-card p-3.5">
+            <span className="grid size-9 shrink-0 place-items-center rounded-full bg-muted">
+              <Sprout className="size-4 text-brand" aria-hidden />
+            </span>
+            <p className="text-body-sm text-muted-foreground">{t('home.watch.empty')}</p>
+          </div>
         ) : (
           /* One card with divided rows, not a stack of separate boxes: the rows
              are one feed, and four identical borders read as four unrelated

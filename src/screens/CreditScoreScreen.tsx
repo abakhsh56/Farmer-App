@@ -1,14 +1,12 @@
 import {
   CheckCircle2,
   ChevronLeft,
-  ChevronRight,
   CircleAlert,
   Clock,
   ReceiptText,
   ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { formatMoney } from '@/i18n/format';
@@ -35,10 +33,8 @@ const BAND_KEY: Record<CreditScore['band'], MessageKey> = {
 
 export function CreditScoreScreen({
   onBack,
-  onOpenOrders,
 }: {
   onBack: () => void;
-  onOpenOrders: () => void;
 }) {
   const { t, locale } = useLocale();
   const orders = useOrders();
@@ -147,17 +143,11 @@ export function CreditScoreScreen({
       </section>
 
       <section className="mt-4 px-4">
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-3.5">
-          <div className="min-w-0">
-            <p className="text-caption text-muted-foreground">{t('orders.score.outstanding')}</p>
-            <p className="mt-0.5 text-heading tabular-nums">
-              {formatMoney(score.outstanding, locale, t)}
-            </p>
-          </div>
-          <Button variant="outline" size="sm" className="h-9 shrink-0 rounded-full" onClick={onOpenOrders}>
-            {t('orders.title')}
-            <ChevronRight className="size-3.5 rtl:rotate-180" aria-hidden />
-          </Button>
+        <div className="rounded-lg border border-border bg-card p-3.5">
+          <p className="text-caption text-muted-foreground">{t('orders.score.outstanding')}</p>
+          <p className="mt-0.5 text-heading tabular-nums">
+            {formatMoney(score.outstanding, locale, t)}
+          </p>
         </div>
       </section>
     </div>

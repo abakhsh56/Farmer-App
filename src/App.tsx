@@ -541,17 +541,13 @@ function Shell() {
         {view === 'orders' ? (
           <OrdersScreen
             onBack={() => setView('profile')}
-            onOpenScore={() => setView('creditScore')}
             onBuyAgain={buyAgain}
             onEdit={editOrder}
           />
         ) : null}
 
         {view === 'creditScore' ? (
-          <CreditScoreScreen
-            onBack={() => setView('profile')}
-            onOpenOrders={() => setView('orders')}
-          />
+          <CreditScoreScreen onBack={() => setView('profile')} />
         ) : null}
 
         {view === 'buyProduct' && buyTarget ? (

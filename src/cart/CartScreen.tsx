@@ -1,17 +1,17 @@
-import { CalendarClock, ChevronLeft, Minus, Package, Plus, ShieldCheck, Trash2, Wallet } from 'lucide-react';
+import { ChevronLeft, Minus, Package, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
 import { useCart } from '@/cart/CartProvider';
 import { EmptyState } from '@/components/States';
 import { Button } from '@/components/ui/button';
-import { DateField } from '@/components/ui/date-field';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { formatMoney } from '@/i18n/format';
 import { initialsOf } from '@/lib/initials';
 import { useOrders } from '@/orders/OrdersProvider';
-import { addDaysISO, lineTotal, todayISO, type OrderDraft, type OrderLine } from '@/orders/store';
+import { OrderTermsFields, orderTermsError, orderTermsAmounts } from '@/orders/OrderTerms';
+import { lineTotal, type OrderDraft, type OrderLine } from '@/orders/store';
 import { useSession } from '@/session/SessionProvider';
 
 /**
@@ -55,8 +55,7 @@ export function CartScreen({
     quantity: entry.qty,
   }));
   const total = lines.reduce((sum, line) => sum + lineTotal(line), 0);
-  const upfront = Math.max(0, Math.min(total, Math.round(Number(paidNow) || 0)));
-  const remaining = Math.max(0, total - upfront);
+  const { upfront, remaining } = orderTermsAmounts(total, paidNow);
 
   const commit = async () => {
     if (lines.length === 0) {
@@ -67,19 +66,10 @@ export function CartScreen({
       setError('orders.error.unpriced');
       return;
     }
-    if (method === 'credit') {
-      if (upfront <= 0 || upfront >= total) {
-        setError('orders.error.upfront');
-        return;
-      }
-      if (!dueDate) {
-        setError('orders.error.due');
-        return;
-      }
-      if (dueDate <= todayISO()) {
-        setError('orders.error.duePast');
-        return;
-      }
+    const termsError = orderTermsError({ method, paidNow, dueDate }, total);
+    if (termsError) {
+      setError(termsError);
+      return;
     }
 
     const draft: OrderDraft = {
@@ -202,109 +192,26 @@ export function CartScreen({
             </ul>
           </section>
 
-          <section className="mt-5 px-4">
-            <p className="text-overline uppercase text-muted-foreground">
-              {t('orders.buy.payment')}
-            </p>
-            <div
-              role="tablist"
-              aria-label={t('orders.buy.payment')}
-              className="mt-2 grid grid-cols-2 gap-2"
-            >
-              {(
-                [
-                  { id: 'full' as const, label: t('orders.pay.full'), note: t('orders.pay.fullNote') },
-                  { id: 'credit' as const, label: t('orders.pay.credit'), note: t('orders.pay.creditNote') },
-                ]
-              ).map((option) => {
-                const active = method === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => {
-                      setMethod(option.id);
-                      setError(null);
-                    }}
-                    className={`rounded-lg border p-3 text-start ${
-                      active ? 'border-brand bg-brand-soft' : 'border-border bg-card'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5 text-body-sm font-medium">
-                      {option.id === 'full' ? (
-                        <Wallet className="size-3.5 text-brand" aria-hidden />
-                      ) : (
-                        <CalendarClock className="size-3.5 text-brand" aria-hidden />
-                      )}
-                      {option.label}
-                    </span>
-                    <span className="mt-0.5 block text-caption text-muted-foreground">
-                      {option.note}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                    <OrderTermsFields
+            total={total}
+            method={method}
+            paidNow={paidNow}
+            dueDate={dueDate}
+            note={note}
+            onMethod={(next) => {
+              setMethod(next);
+              setError(null);
+            }}
+            onPaidNow={setPaidNow}
+            onDueDate={(next) => {
+              setDueDate(next);
+              setError(null);
+            }}
+            onNote={setNote}
+            idPrefix="cart"
+          />
 
-            {method === 'credit' ? (
-              <div className="mt-3 space-y-3 rounded-lg border border-border bg-card p-3.5">
-                <div>
-                  <label className="block text-caption text-muted-foreground" htmlFor="cart-paid-now">
-                    {t('orders.buy.paidNow')}
-                  </label>
-                  <input
-                    id="cart-paid-now"
-                    inputMode="decimal"
-                    value={paidNow}
-                    onChange={(event) => setPaidNow(event.target.value)}
-                    placeholder="0"
-                    className="mt-1 h-11 w-full rounded-md bg-muted px-3.5 text-body tabular-nums"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-caption text-muted-foreground" htmlFor="cart-due-date">
-                    {t('orders.buy.dueDate')}
-                  </label>
-                  <DateField
-                    id="cart-due-date"
-                    value={dueDate}
-                    min={addDaysISO(1)}
-                    onChange={(next) => {
-                      setDueDate(next);
-                      setError(null);
-                    }}
-                    ariaLabel={t('orders.buy.dueDate')}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between rounded-md bg-muted px-3 py-2.5">
-                  <span className="text-caption text-muted-foreground">{t('orders.credit')}</span>
-                  <span className="text-body font-medium tabular-nums">
-                    {formatMoney(remaining, locale, t)}
-                  </span>
-                </div>
-              </div>
-            ) : null}
-
-            <div className="mt-3">
-              <label className="block text-caption text-muted-foreground" htmlFor="cart-note">
-                {t('orders.note.label')}
-              </label>
-              <textarea
-                id="cart-note"
-                rows={3}
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-                placeholder={t('orders.note.placeholder')}
-                className="mt-1 min-h-20 w-full resize-none rounded-md bg-muted px-3.5 py-2.5 text-body"
-              />
-            </div>
-          </section>
-
-          <section className="mt-5 px-4">
+<section className="mt-5 px-4">
             <div className="rounded-lg border border-border bg-card p-3.5">
               <p className="text-caption text-muted-foreground">{t('orders.buy.summary')}</p>
               <ul className="mt-1.5 space-y-1">
