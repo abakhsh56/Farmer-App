@@ -113,7 +113,17 @@ export function DealersScreen({
   onSectionChange?: (next: 'products' | 'dealers') => void;
 }) {
   const { t, locale } = useLocale();
-  const [filter, setFilter] = useState<FilterId>('all');
+  /*
+   * The shop list has one switch, not six.
+   *
+   * "Open now" is the only thing about a counter the farmer cannot see on the
+   * row itself, so it is the only filter the list keeps. A category is a fact
+   * about what a shop stocks, and that belongs on the shelf below, where the
+   * stock itself is listed.
+   */
+  const [openOnly, setOpenOnly] = useState(false);
+  /* The shelf's own chips: what kind of thing the farmer is looking for. */
+  const [productFilter, setProductFilter] = useState<FilterId>('all');
   /**
    * Two answers in one shop: the shelf (products) and the shops (dealers).
    *
@@ -280,7 +290,10 @@ export function DealersScreen({
        */
       radiusKm: MAX_RADIUS_KM,
       origin: searchOrigin,
-      tags: filter === 'all' || filter === 'open' ? undefined : [filter],
+      /* The list narrows by "open now" on-device; a category is the shelf's
+         question, and asking the server for a tag here would hide shops that
+         stock it without tagging themselves. */
+      tags: undefined,
     },
     locationReady,
   );
@@ -372,16 +385,29 @@ export function DealersScreen({
    */
   const products = productsNear;
 
+  /* Which counters are open, so the shelf can be narrowed to those. */
+  const openShopIds = new Set(shops.filter((shop) => shop.openNow === true).map((shop) => shop.id));
+
+  /*
+   * The shelf under the chosen chip.
+   *
+   * A category comes from the listing's own `category` — the shop's own word for
+   * what it is selling — and never from a guess at the product's name. A listing
+   * the shop filed under nothing is shown under All and in no category, which is
+   * the same rule the dealer tags already follow.
+   */
+  const shelf = products.data.filter((hit) => {
+    if (productFilter === 'all') return true;
+    if (productFilter === 'open') return openShopIds.has(hit.dealerId);
+    return (hit.product.category ?? '').toLowerCase().includes(productFilter);
+  });
+
   /*
    * The chosen filter, applied once to the merged list. A shop known only to the
    * platform has published no tags, so it cannot claim to stock a category; it is
    * left out of a category filter rather than shown without evidence.
    */
-  const filteredShops = shops.filter((shop) => {
-    if (filter === 'open') return shop.openNow === true;
-    if (filter === 'all') return true;
-    return shop.tags.includes(filter);
-  });
+  const filteredShops = openOnly ? shops.filter((shop) => shop.openNow === true) : shops;
 
   /* Inside the radius the farmer chose — the only rows that may be called results. */
   const rows = filteredShops.filter(
@@ -487,26 +513,19 @@ export function DealersScreen({
       {shopSection === 'dealers' ? (
         <>
       <ul className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {FILTERS.map(({ id, labelKey }) => {
-          const active = id === filter;
-          return (
-            <li key={id} className="shrink-0">
-              <button
-                type="button"
-                aria-pressed={active}
-                onClick={() => setFilter(id)}
-                className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-body-sm font-medium leading-none ${
-                  active
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-muted text-muted-foreground'
-                }`}
-              >
-                {active ? <Check className="size-3.5" aria-hidden /> : null}
-                {t(labelKey)}
-              </button>
-            </li>
-          );
-        })}
+        <li className="shrink-0">
+          <button
+            type="button"
+            aria-pressed={openOnly}
+            onClick={() => setOpenOnly((value) => !value)}
+            className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-body-sm font-medium leading-none ${
+              openOnly ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+            }`}
+          >
+            {openOnly ? <Check className="size-3.5" aria-hidden /> : null}
+            {t('dealers.filter.openNow')}
+          </button>
+        </li>
       </ul>
 
       {search.status === 'loading' ? <LoadingState label={t('rates.loading')} /> : null}
@@ -560,6 +579,31 @@ export function DealersScreen({
 
       {shopSection === 'products' ? (
         <>
+          {/* The shelf's chips: All, open counters, and the categories a shop
+              files its stock under. */}
+          <ul className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {FILTERS.map(({ id, labelKey }) => {
+              const active = id === productFilter;
+              return (
+                <li key={id} className="shrink-0">
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setProductFilter(id)}
+                    className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-body-sm font-medium leading-none ${
+                      active
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-muted text-muted-foreground'
+                    }`}
+                  >
+                    {active ? <Check className="size-3.5" aria-hidden /> : null}
+                    {t(labelKey)}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+
           {products.status === 'loading' ? <LoadingState label={t('rates.loading')} /> : null}
 
           {products.status === 'error' ? (
@@ -600,8 +644,14 @@ export function DealersScreen({
                 />
               ) : null}
 
+              {shelf.length === 0 && products.data.length > 0 ? (
+                <p className="mt-3 text-center text-body-sm text-muted-foreground">
+                  {t('shop.products.emptyFilter')}
+                </p>
+              ) : null}
+
               <ul className="mt-2 space-y-2.5">
-                {products.data.map((hit) => {
+                {shelf.map((hit) => {
                   const name = dealerLabel(hit.dealerId, hit.dealerName);
                   const openable = hit.product.canonicalProductId !== null;
                   const subtitle = [hit.product.brand, hit.product.packSize]
