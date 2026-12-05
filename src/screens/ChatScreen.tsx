@@ -33,7 +33,7 @@ import {
   type RequestItem,
 } from '@/shop/ChatRequestCards';
 import { OrderCards } from '@/orders/OrderWidgets';
-import { useOrders } from '@/orders/OrdersProvider';
+import type { Order } from '@/orders/store';
 import { ShopConnectSheet, ShopRequestSheet } from '@/shop/ShopRequestSheet';
 import { PhotoBubble } from '@/chat/PhotoBubble';
 import { IMAGE_TARGET_BYTES, compressImage } from '@/chat/compressImage';
@@ -73,6 +73,8 @@ type Props = {
   dealerPhones?: Record<string, string>;
   /** Opens Buy Product for this conversation's shop. */
   onBuyProduct?: (shopId: string, shopName: string) => void;
+  /** Opens Buy Product in edit mode for an order the shop has not answered. */
+  onEditOrder?: (order: Order) => void;
 };
 
 /**
@@ -93,6 +95,7 @@ export function ChatScreen({
   dealerNames,
   dealerPhones,
   onBuyProduct,
+  onEditOrder,
 }: Props) {
   const { t } = useLocale();
   const { requestIdentity } = useSession();
@@ -105,8 +108,6 @@ export function ChatScreen({
    * the offers waiting on an answer, and the notices the shop has sent.
    */
   const shop = useShopApi();
-  /* The orders this phone placed itself, so their cards here are the only copy. */
-  const orders = useOrders();
   /*
    * The name behind a conversation.
    *
@@ -396,13 +397,8 @@ export function ChatScreen({
   const threadRequests = useMemo<RequestItem[]>(() => {
     const thread = chat.openThreadKey ? shop.threads[chat.openThreadKey] : undefined;
     if (!chat.live || !thread) return [];
-    /* An order this phone holds is drawn by its own order card; the shop's copy of
-       the same row would be the same request twice. */
-    const localOrders = new Set(
-      chat.openThreadKey ? orders.forShop(chat.openThreadKey).map((order) => order.id) : [],
-    );
-    return requestTimeline(thread, localOrders);
-  }, [chat.live, chat.openThreadKey, shop.threads, orders]);
+    return requestTimeline(thread);
+  }, [chat.live, chat.openThreadKey, shop.threads]);
 
   const rows = useMemo(() => {
     type Row = { key: string; at: number; message?: ChatMessage; request?: RequestItem };
@@ -750,7 +746,7 @@ export function ChatScreen({
           {/* The orders placed with this shop, in the conversation they were
               placed in. The dealer's answer is a card too, so a counteroffer is
               answered where it can be read beside the request it changes. */}
-          {chat.live ? <OrderCards shopId={dealerId} /> : null}
+          {chat.live ? <OrderCards shopId={dealerId} onEdit={onEditOrder} /> : null}
         </div>
 
         {recorderMessage ? (

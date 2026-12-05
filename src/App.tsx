@@ -730,6 +730,7 @@ function Shell() {
             dealerNames={threadNames}
             dealerPhones={threadPhones}
             onBuyProduct={(shopId, shopName) => openBuy({ dealerId: shopId, shopName }, 'tabs')}
+            onEditOrder={editOrder}
           />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'community' ? <CommunityScreen /> : null}

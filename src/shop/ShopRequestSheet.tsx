@@ -112,11 +112,16 @@ export function ShopRequestSheet({ onClose }: Props) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 px-4 pb-6">
+    <div
+      role="presentation"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 px-4 pb-6"
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('shop.request.visit')}
+        onClick={(event) => event.stopPropagation()}
         className="max-h-[88dvh] w-full max-w-[430px] overflow-y-auto rounded-xl bg-card p-4 shadow-lg"
       >
         <p className="text-subheading">{t('shop.request.visit')}</p>
@@ -287,11 +292,16 @@ export function ShopConnectSheet({ onClose }: { onClose: () => void }) {
   }, [pendingJoin, account]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 px-4 pb-6">
+    <div
+      role="presentation"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 px-4 pb-6"
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('shop.connect.title')}
+        onClick={(event) => event.stopPropagation()}
         className="w-full max-w-[430px] rounded-xl bg-card p-4 shadow-lg"
       >
         <p className="text-subheading">{t('shop.connect.title')}</p>

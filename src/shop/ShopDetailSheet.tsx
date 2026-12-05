@@ -41,12 +41,17 @@ export function ShopDetailSheet({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={shop.name}
+      role="presentation"
+      onClick={onClose}
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50"
     >
-      <div className="w-full max-w-lg rounded-t-2xl bg-card px-4 pb-6 pt-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={shop.name}
+        onClick={(event) => event.stopPropagation()}
+        className="w-full max-w-lg rounded-t-2xl bg-card px-4 pb-6 pt-4"
+      >
         <div className="flex items-start gap-3">
           {/* The logo, the name and the connection badge are one target: tapping
               any of them opens the shop's page, not the conversation. */}
