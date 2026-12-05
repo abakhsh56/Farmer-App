@@ -1,4 +1,4 @@
-import { HandCoins, MapPin } from 'lucide-react';
+import { HandCoins, MapPin, Package } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -127,11 +127,18 @@ export type RequestItem = {
   key: string;
   /** Milliseconds, so the thread can place it among the messages. */
   at: number;
-  kind: 'credit' | 'visit';
+  /**
+   * `product` is an order that travels on a credit row: the shop keeps one row per
+   * request and the row's note carries the basket. It is drawn as the thing the
+   * farmer asked for — products and a total — instead of as a bare credit request.
+   */
+  kind: 'credit' | 'visit' | 'product';
   side: 'farmer' | 'shop';
   state: CreditState | VisitState;
   request?: ShopCreditRequest;
   visit?: ShopVisit;
+  /** The order this row carries, when it carries one. */
+  orderId?: string;
 };
 
 function millis(iso: string | null | undefined): number {
@@ -147,26 +154,44 @@ function millis(iso: string | null | undefined): number {
  * back to the request's own time when the backend does not send one — never at
  * "now", which would make an old decision jump to the bottom every refresh.
  */
-export function requestTimeline(thread: {
-  creditRequests: ShopCreditRequest[];
-  visits: ShopVisit[];
-}): RequestItem[] {
+/** The order a credit row carries, from the note the shop itself wrote. */
+export function orderIdOf(note: string | null | undefined): string | null {
+  const match = /\border (ord_[A-Za-z0-9_]+)/i.exec(note ?? '');
+  return match?.[1] ?? null;
+}
+
+export function requestTimeline(
+  thread: {
+    creditRequests: ShopCreditRequest[];
+    visits: ShopVisit[];
+  },
+  /**
+   * Orders this phone already draws from its own order document. The row is the
+   * same request seen from the shop's side; drawing both would put two cards with
+   * two accept buttons against one basket.
+   */
+  localOrders: ReadonlySet<string> = new Set(),
+): RequestItem[] {
   const items: RequestItem[] = [];
 
   for (const request of thread.creditRequests) {
-    /* An order travels on a credit row and is drawn by the order card, with its
-       own accept/decline. Drawing it here would answer one offer twice. */
-    if (/\bOrder ord_[a-z0-9_]+/i.test(request.note ?? '')) continue;
+    const orderId = orderIdOf(request.note);
+    /* A product request is its own widget: products, total, and the shop's
+       answer. The credit card would tell a farmer who ordered two bags of DAP
+       only that he "asked for credit". */
+    const kind: RequestItem['kind'] = orderId ? 'product' : 'credit';
+    if (orderId && localOrders.has(orderId)) continue;
 
     const state = CREDIT_STATE[request.status] ?? 'requested';
     const at = millis(request.createdAt);
     items.push({
-      key: `credit-${request.id}`,
+      key: `${kind}-${request.id}`,
       at: Number.isFinite(at) ? at : Date.now(),
-      kind: 'credit',
+      kind,
       side: 'farmer',
       state,
       request,
+      ...(orderId ? { orderId } : {}),
     });
 
     /* Only a decision gets a shop line. "Under review" is the shop reading, not
@@ -174,12 +199,13 @@ export function requestTimeline(thread: {
     if (state === 'accepted' || state === 'rejected' || state === 'cancelled') {
       const decided = millis(request.createdAt);
       items.push({
-        key: `credit-answer-${request.id}`,
+        key: `${kind}-answer-${request.id}`,
         at: Number.isFinite(decided) ? decided : Date.now(),
-        kind: 'credit',
+        kind,
         side: 'shop',
         state,
         request,
+        ...(orderId ? { orderId } : {}),
       });
     }
   }
@@ -229,7 +255,12 @@ export function RequestCard({ item }: { item: RequestItem }) {
   const { t, locale } = useLocale();
   const [open, setOpen] = useState(false);
   const { request, visit, state, kind } = item;
-  const title = kind === 'credit' ? t('shop.credit.title') : t('shop.visit.title');
+  const title =
+    kind === 'product'
+      ? t('chat.product.title')
+      : kind === 'credit'
+        ? t('shop.credit.title')
+        : t('shop.visit.title');
   const note = request?.note ?? visit?.purpose ?? null;
   const amount = request?.offerAmount ?? request?.requestedAmount ?? null;
 
@@ -243,7 +274,9 @@ export function RequestCard({ item }: { item: RequestItem }) {
       >
         <div className="flex items-start gap-2.5">
           <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-md bg-brand-soft text-brand">
-            {kind === 'credit' ? (
+            {kind === 'product' ? (
+              <Package className="size-4" aria-hidden />
+            ) : kind === 'credit' ? (
               <HandCoins className="size-4" aria-hidden />
             ) : (
               <MapPin className="size-4" aria-hidden />
@@ -255,7 +288,7 @@ export function RequestCard({ item }: { item: RequestItem }) {
               <span
                 className={`shrink-0 rounded-full px-2 py-0.5 text-caption font-medium ${TONE[state]}`}
               >
-                {t(kind === 'credit' ? CREDIT_CHIP[state as CreditState] : VISIT_CHIP[state as VisitState])}
+                {t(kind === 'visit' ? VISIT_CHIP[state as VisitState] : CREDIT_CHIP[state as CreditState])}
               </span>
             </div>
 
@@ -265,7 +298,7 @@ export function RequestCard({ item }: { item: RequestItem }) {
               </p>
             ) : null}
 
-            {kind === 'credit' && amount !== null ? (
+            {kind !== 'visit' && amount !== null ? (
               <p className="mt-1 font-serif text-subheading lining-nums tabular-nums">
                 {formatMoney(amount, locale, t)}
               </p>
@@ -304,13 +337,13 @@ export function ShopDecisionCard({ item }: { item: RequestItem }) {
   const { t, locale } = useLocale();
   const { request, visit, state, kind } = item;
   const label =
-    kind === 'credit'
-      ? t(CREDIT_LABEL[state as CreditState])
-      : t(VISIT_LABEL[state as VisitState]);
+    kind === 'visit'
+      ? t(VISIT_LABEL[state as VisitState])
+      : t(CREDIT_LABEL[state as CreditState]);
   const chip =
-    kind === 'credit'
-      ? t(CREDIT_CHIP[state as CreditState])
-      : t(VISIT_CHIP[state as VisitState]);
+    kind === 'visit'
+      ? t(VISIT_CHIP[state as VisitState])
+      : t(CREDIT_CHIP[state as CreditState]);
 
   return (
     <article className="rounded-lg border border-border bg-muted/60 p-3">
@@ -322,7 +355,7 @@ export function ShopDecisionCard({ item }: { item: RequestItem }) {
       </div>
 
       <p className="mt-1 text-body-sm">
-        {kind === 'credit'
+        {kind !== 'visit'
           ? (request?.offerAmount ?? request?.requestedAmount) !== null
             ? formatMoney((request?.offerAmount ?? request?.requestedAmount) as number, locale, t)
             : label
@@ -343,7 +376,7 @@ export function ShopDecisionCard({ item }: { item: RequestItem }) {
         </p>
       ) : null}
 
-      {request?.note && kind === 'credit' ? (
+      {request?.note && kind !== 'visit' ? (
         <p className="mt-1 line-clamp-2 text-caption text-muted-foreground">{request.note}</p>
       ) : null}
     </article>
@@ -364,7 +397,14 @@ function RequestDetail({ item, onClose }: { item: RequestItem; onClose: () => vo
   const [sending, setSending] = useState(false);
 
   const at = request?.createdAt ?? visit?.createdAt ?? null;
-  const pending = kind === 'credit' ? state === 'requested' || state === 'reviewing' : state === 'pending';
+  /* An order is changed by placing another one, so its card is a record, not a
+     form: offering "change and resend" here would duplicate the order flow. */
+  const pending =
+    kind === 'product'
+      ? false
+      : kind === 'credit'
+        ? state === 'requested' || state === 'reviewing'
+        : state === 'pending';
 
   const send = async () => {
     setSending(true);
@@ -396,14 +436,18 @@ function RequestDetail({ item, onClose }: { item: RequestItem; onClose: () => vo
       >
         <div className="flex items-start justify-between gap-2">
           <p className="text-subheading">
-            {kind === 'credit' ? t('shop.credit.title') : t('shop.visit.title')}
+            {kind === 'product'
+              ? t('chat.product.title')
+              : kind === 'credit'
+                ? t('shop.credit.title')
+                : t('shop.visit.title')}
           </p>
           <span className={`shrink-0 rounded-full px-2 py-0.5 text-caption font-medium ${TONE[state]}`}>
-            {t(kind === 'credit' ? CREDIT_CHIP[state as CreditState] : VISIT_CHIP[state as VisitState])}
+            {t(kind === 'visit' ? VISIT_CHIP[state as VisitState] : CREDIT_CHIP[state as CreditState])}
           </span>
         </div>
 
-        {kind === 'credit' ? (
+        {kind !== 'visit' ? (
           <dl className="mt-3 space-y-1.5">
             <div className="flex items-baseline justify-between gap-3">
               <dt className="text-caption text-muted-foreground">{t('chat.request.amountLabel')}</dt>
@@ -465,7 +509,7 @@ function RequestDetail({ item, onClose }: { item: RequestItem; onClose: () => vo
               {t('chat.request.changeHint')}
             </p>
 
-            {kind === 'credit' ? (
+            {kind !== 'visit' ? (
               <>
                 <label className="block text-caption text-muted-foreground" htmlFor="change-amount">
                   {t('chat.request.amountLabel')}

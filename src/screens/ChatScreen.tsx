@@ -33,6 +33,7 @@ import {
   type RequestItem,
 } from '@/shop/ChatRequestCards';
 import { OrderCards } from '@/orders/OrderWidgets';
+import { useOrders } from '@/orders/OrdersProvider';
 import { ShopConnectSheet, ShopRequestSheet } from '@/shop/ShopRequestSheet';
 import { PhotoBubble } from '@/chat/PhotoBubble';
 import { IMAGE_TARGET_BYTES, compressImage } from '@/chat/compressImage';
@@ -104,6 +105,8 @@ export function ChatScreen({
    * the offers waiting on an answer, and the notices the shop has sent.
    */
   const shop = useShopApi();
+  /* The orders this phone placed itself, so their cards here are the only copy. */
+  const orders = useOrders();
   /*
    * The name behind a conversation.
    *
@@ -392,8 +395,14 @@ export function ChatScreen({
    */
   const threadRequests = useMemo<RequestItem[]>(() => {
     const thread = chat.openThreadKey ? shop.threads[chat.openThreadKey] : undefined;
-    return chat.live && thread ? requestTimeline(thread) : [];
-  }, [chat.live, chat.openThreadKey, shop.threads]);
+    if (!chat.live || !thread) return [];
+    /* An order this phone holds is drawn by its own order card; the shop's copy of
+       the same row would be the same request twice. */
+    const localOrders = new Set(
+      chat.openThreadKey ? orders.forShop(chat.openThreadKey).map((order) => order.id) : [],
+    );
+    return requestTimeline(thread, localOrders);
+  }, [chat.live, chat.openThreadKey, shop.threads, orders]);
 
   const rows = useMemo(() => {
     type Row = { key: string; at: number; message?: ChatMessage; request?: RequestItem };

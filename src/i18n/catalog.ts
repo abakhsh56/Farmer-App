@@ -982,6 +982,7 @@ export const en = {
   /* Chips are short on purpose: "Field visit requested · waiting for an answer"
      is a sentence, and as a pill beside a title it ran out of the card. The title
      already says what the request is, so the pill only names the state. */
+  'chat.product.title': 'Product request',
   'request.chip.waiting': 'Waiting',
   'request.chip.reviewing': 'Under review',
   'request.chip.offered': 'Offer sent',
@@ -2729,6 +2730,7 @@ const urBase = {
   'visit.assigned': '{name} کو بھیجا جائے گا',
   'visit.scheduled': 'دورے کا وقت: {when}',
   'chat.request.shopAnswer': 'دوکان کا جواب',
+  'chat.product.title': 'پروڈکٹ کی درخواست',
   'request.chip.waiting': 'انتظار',
   'request.chip.reviewing': 'زیرِ غور',
   'request.chip.offered': 'پیشکش بھیجی',

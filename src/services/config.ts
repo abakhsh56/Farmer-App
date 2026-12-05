@@ -141,6 +141,31 @@ function read(key: BuildEnvKey): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+/**
+ * The assistant's gateway, from the project the app already signs in to.
+ *
+ * `VITE_AI_ENDPOINT` was never set in any build, so every APK and every site ran
+ * the development assistant: a scripted index that answers most questions "not
+ * covered" and labels what it does answer "the AI model is unavailable". The Edge
+ * Function was deployed the whole time, in the same project as the sign-in —
+ * `/functions/v1/ai` — and nothing pointed at it.
+ *
+ * Deriving the address from that project removes the second thing a deployment
+ * had to remember, and it cannot cross environments: a staging build signs in to
+ * staging, so its questions go to staging's gateway. A hosted project only: the
+ * local stack runs no functions, and `dev` keeps its local provider.
+ */
+export function derivedAiEndpoint(supabaseUrl: string | null): string | null {
+  if (!supabaseUrl) return null;
+  try {
+    const url = new URL(supabaseUrl);
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.supabase.co')) return null;
+    return `${url.origin}/functions/v1/ai`;
+  } catch {
+    return null;
+  }
+}
+
 function build(): ServiceConfig {
   /*
    * Which project this build belongs to is decided by `VITE_APP_ENV`, not by
@@ -201,7 +226,7 @@ function build(): ServiceConfig {
   const marketplaceKey = shopProjectKey;
   const shopApiUrl = shopProjectUrl;
   const shopApiKey = shopProjectKey;
-  const aiEndpoint = read('VITE_AI_ENDPOINT');
+  const aiEndpoint = read('VITE_AI_ENDPOINT') ?? derivedAiEndpoint(supabaseUrl);
   const otpEndpoint = read('VITE_OTP_ENDPOINT');
   const dealerEndpoint = read('VITE_DEALER_ENDPOINT');
   const weatherIngestEndpoint = read('VITE_WEATHER_INGEST_ENDPOINT');
