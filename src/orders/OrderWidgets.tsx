@@ -11,7 +11,7 @@ import {
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent } from '@/components/ui/sheet';
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { formatDay, formatMoney } from '@/i18n/format';
@@ -292,25 +292,41 @@ export function OrderWidget({
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent
           side="bottom"
-          className="mx-auto max-h-[92dvh] w-full max-w-[430px] overflow-y-auto"
+          /*
+           * A bottom sheet, not a page: the header stays put, the middle scrolls
+           * on a short screen, and the actions stay reachable at the bottom with
+           * the same 16px side padding everywhere. The close cross is reserved
+           * for with `pe-12` on the header so it never sits on the status pill.
+           */
+          className="mx-auto flex max-h-[92dvh] w-full max-w-[430px] flex-col gap-0 overflow-hidden rounded-t-2xl p-0"
         >
-          <div className="flex items-start justify-between gap-2 pe-8">
-            <div className="min-w-0">
-              <p className="text-subheading">{t('orders.widget.title')}</p>
-              <p className="mt-0.5 truncate text-caption text-muted-foreground">{order.shopName}</p>
+          <div className="shrink-0 border-b border-border px-4 pb-4 pt-5 pe-12">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <SheetTitle className="truncate text-subheading">
+                  {t('orders.widget.title')}
+                </SheetTitle>
+                <SheetDescription className="mt-0.5 truncate text-caption">
+                  {order.shopName}
+                </SheetDescription>
+              </div>
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-caption font-medium ${STATUS_TONE[order.status]}`}
+              >
+                {t(STATUS_KEY[order.status])}
+              </span>
             </div>
-            <span
-              className={`shrink-0 rounded-full px-2 py-0.5 text-caption font-medium ${STATUS_TONE[order.status]}`}
-            >
-              {t(STATUS_KEY[order.status])}
-            </span>
           </div>
 
-          <p className="mt-2 font-serif text-heading lining-nums tabular-nums">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
+          <p className="font-serif text-heading lining-nums tabular-nums">
             {formatMoney(order.terms.total, locale, t)}
           </p>
+          <p className="mt-1 text-caption text-muted-foreground">
+            {formatDay(new Date(order.createdAt), locale)}
+          </p>
 
-          <ul className="mt-3 space-y-2 border-t border-border pt-3">
+          <ul className="mt-4 space-y-3 border-t border-border pt-4">
             {order.lines.map((line) => (
               <li key={line.productId} className="flex items-baseline justify-between gap-3">
                 <div className="min-w-0">
@@ -351,17 +367,47 @@ export function OrderWidget({
                   })}
                 </p>
               ) : null}
+              {/* The counteroffer is answered here too: the sheet replaced the
+                  card that used to be the only place its buttons lived. */}
+              <div className="mt-2 flex gap-2">
+                <Button
+                  size="sm"
+                  className="h-8 flex-1 rounded-full"
+                  onClick={() => void answer(true)}
+                  disabled={busy !== null}
+                >
+                  {t('orders.offer.accept')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 flex-1 rounded-full border-cream-50/30 bg-transparent text-cream-50"
+                  onClick={() => void answer(false)}
+                  disabled={busy !== null}
+                >
+                  {t('orders.offer.decline')}
+                </Button>
+              </div>
             </div>
           ) : null}
 
           <PaymentRows order={order} />
 
-          <div className="mt-4 flex gap-2">
+          {/*
+           * The actions own a column, not a row: two labels this long clipped
+           * against each other on a phone. Each is full width, with 32px of air
+           * above and below the group, and a plain Close is always the last way
+           * out — the same as the sheet's own close button.
+           */}
+          </div>
+
+          <div className="shrink-0 border-t border-border bg-card px-4 pb-[calc(env(safe-area-inset-bottom)+2rem)] pt-8 dark:bg-ink-800">
+          <div className="flex flex-col gap-3">
             {order.status === 'requested' ? (
               <>
                 <Button
                   variant="outline"
-                  className="h-11 flex-1 rounded-full"
+                  className="h-11 w-full rounded-full"
                   onClick={() => {
                     setOpen(false);
                     onEdit?.(order);
@@ -373,7 +419,7 @@ export function OrderWidget({
                 </Button>
                 <Button
                   variant="outline"
-                  className="h-11 flex-1 rounded-full border-destructive text-destructive"
+                  className="h-11 w-full rounded-full border-destructive text-destructive"
                   onClick={() => void cancel()}
                   disabled={busy !== null}
                 >
@@ -381,11 +427,15 @@ export function OrderWidget({
                   {busy === 'cancel' ? t('orders.sending') : t('orders.cancel')}
                 </Button>
               </>
-            ) : (
-              <Button className="h-11 w-full rounded-full" onClick={() => setOpen(false)}>
-                {t('common.close')}
-              </Button>
-            )}
+            ) : null}
+            <Button
+              variant="ghost"
+              className="h-11 w-full rounded-full text-brand"
+              onClick={() => setOpen(false)}
+            >
+              {t('common.close')}
+            </Button>
+          </div>
           </div>
         </SheetContent>
       </Sheet>

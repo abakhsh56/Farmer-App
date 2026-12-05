@@ -133,6 +133,12 @@ export type RequestItem = {
   state: CreditState | VisitState;
   request?: ShopCreditRequest;
   visit?: ShopVisit;
+  /**
+   * The order this row carries, when the phone does not hold that order itself.
+   * The order card draws the synced copy; this field keeps the row readable — its
+   * amount, status and note — until that document arrives.
+   */
+  orderRef?: string;
 };
 
 function millis(iso: string | null | undefined): number {
@@ -154,19 +160,26 @@ export function orderIdOf(note: string | null | undefined): string | null {
   return match?.[1] ?? null;
 }
 
-export function requestTimeline(thread: {
-  creditRequests: ShopCreditRequest[];
-  visits: ShopVisit[];
-}): RequestItem[] {
+export function requestTimeline(
+  thread: {
+    creditRequests: ShopCreditRequest[];
+    visits: ShopVisit[];
+  },
+  /** Order ids the phone already draws as its own order card. */
+  knownOrderIds: ReadonlySet<string> = new Set(),
+): RequestItem[] {
   const items: RequestItem[] = [];
 
   for (const request of thread.creditRequests) {
     /*
-     * A row whose note carries an order is the shop's copy of a basket this phone
-     * already draws as its own order card. Showing it again put "Order request"
-     * and "Product request" against one basket, so only the order card remains.
+     * A row whose note carries an order is the shop's copy of a basket the phone
+     * draws as its own order card — but only when that order is actually in the
+     * document. Otherwise (a fresh install before the document syncs) skipping
+     * the row would hide the request entirely; it stays, labelled as an order,
+     * and disappears on the next read once the order is there.
      */
-    if (orderIdOf(request.note)) continue;
+    const orderId = orderIdOf(request.note);
+    if (orderId && knownOrderIds.has(orderId)) continue;
 
     const state = CREDIT_STATE[request.status] ?? 'requested';
     const at = millis(request.createdAt);
@@ -177,6 +190,7 @@ export function requestTimeline(thread: {
       side: 'farmer',
       state,
       request,
+      ...(orderId ? { orderRef: orderId } : {}),
     });
 
     /* Only a decision gets a shop line. "Under review" is the shop reading, not
@@ -190,6 +204,7 @@ export function requestTimeline(thread: {
         side: 'shop',
         state,
         request,
+        ...(orderId ? { orderRef: orderId } : {}),
       });
     }
   }
@@ -239,7 +254,11 @@ export function RequestCard({ item }: { item: RequestItem }) {
   const { t, locale } = useLocale();
   const [open, setOpen] = useState(false);
   const { request, visit, state, kind } = item;
-  const title = kind === 'credit' ? t('shop.credit.title') : t('shop.visit.title');
+  const title = item.orderRef
+    ? t('orders.widget.title')
+    : kind === 'credit'
+      ? t('shop.credit.title')
+      : t('shop.visit.title');
   const note = request?.note ?? visit?.purpose ?? null;
   const amount = request?.offerAmount ?? request?.requestedAmount ?? null;
 
@@ -376,8 +395,11 @@ function RequestDetail({ item, onClose }: { item: RequestItem; onClose: () => vo
   const at = request?.createdAt ?? visit?.createdAt ?? null;
   /* An order is changed by placing another one, so its card is a record, not a
      form: offering "change and resend" here would duplicate the order flow. */
-  const pending =
-    kind === 'credit' ? state === 'requested' || state === 'reviewing' : state === 'pending';
+  const pending = item.orderRef
+    ? false
+    : kind === 'credit'
+      ? state === 'requested' || state === 'reviewing'
+      : state === 'pending';
 
   const send = async () => {
     setSending(true);

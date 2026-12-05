@@ -33,6 +33,7 @@ import {
   type RequestItem,
 } from '@/shop/ChatRequestCards';
 import { OrderCards } from '@/orders/OrderWidgets';
+import { useOrders } from '@/orders/OrdersProvider';
 import type { Order } from '@/orders/store';
 import { ShopConnectSheet, ShopRequestSheet } from '@/shop/ShopRequestSheet';
 import { PhotoBubble } from '@/chat/PhotoBubble';
@@ -100,6 +101,7 @@ export function ChatScreen({
   const { t } = useLocale();
   const { requestIdentity } = useSession();
   const chat = useChat();
+  const orders = useOrders();
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
   /*
@@ -397,8 +399,13 @@ export function ChatScreen({
   const threadRequests = useMemo<RequestItem[]>(() => {
     const thread = chat.openThreadKey ? shop.threads[chat.openThreadKey] : undefined;
     if (!chat.live || !thread) return [];
-    return requestTimeline(thread);
-  }, [chat.live, chat.openThreadKey, shop.threads]);
+    /* A basket the phone holds is drawn once, by its order card; a row whose order
+       has not reached this phone yet still shows, so nothing is silently lost. */
+    const knownOrderIds = new Set(
+      chat.openThreadKey ? orders.forShop(chat.openThreadKey).map((order) => order.id) : [],
+    );
+    return requestTimeline(thread, knownOrderIds);
+  }, [chat.live, chat.openThreadKey, shop.threads, orders]);
 
   const rows = useMemo(() => {
     type Row = { key: string; at: number; message?: ChatMessage; request?: RequestItem };
