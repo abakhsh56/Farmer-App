@@ -482,10 +482,10 @@ function Shell() {
       'orders',
     );
 
-  const editOrder = (order: Order) =>
+  const editOrder = (order: Order, from: View = 'orders') =>
     openBuy(
       { dealerId: order.shopId, shopName: order.shopName, editOrderId: order.id },
-      'orders',
+      from,
     );
 
   /*
@@ -730,7 +730,7 @@ function Shell() {
             dealerNames={threadNames}
             dealerPhones={threadPhones}
             onBuyProduct={(shopId, shopName) => openBuy({ dealerId: shopId, shopName }, 'tabs')}
-            onEditOrder={editOrder}
+            onEditOrder={(order) => editOrder(order, 'tabs')}
           />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'community' ? <CommunityScreen /> : null}

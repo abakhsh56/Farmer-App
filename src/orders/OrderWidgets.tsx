@@ -2,7 +2,6 @@ import {
   CalendarClock,
   ChevronRight,
   HandCoins,
-  PackageCheck,
   Pencil,
   ReceiptText,
   RotateCcw,
@@ -174,12 +173,9 @@ export function OrderWidget({
           className="block w-full p-3.5 text-start"
         >
           <div className="flex items-start gap-2.5">
+            {/* One icon for the one order widget: the receipt, in every state. */}
             <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-md bg-brand-soft text-brand">
-              {order.status === 'completed' ? (
-                <PackageCheck className="size-4" aria-hidden />
-              ) : (
-                <ReceiptText className="size-4" aria-hidden />
-              )}
+              <ReceiptText className="size-4" aria-hidden />
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-start justify-between gap-2">
