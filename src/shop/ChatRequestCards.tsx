@@ -99,6 +99,29 @@ const VISIT_LABEL: Record<VisitState, MessageKey> = {
   rejected: 'visit.status.rejected',
 };
 
+/*
+ * The pill, not the sentence.
+ *
+ * `visit.status.pending` is "Field visit requested · waiting for an answer", and
+ * beside a title inside a card that is narrower than the thread it ran off the
+ * rounded edge and clipped. The title already names the request, so the pill only
+ * has to name the state.
+ */
+const CREDIT_CHIP: Record<CreditState, MessageKey> = {
+  requested: 'request.chip.waiting',
+  reviewing: 'request.chip.reviewing',
+  offered: 'request.chip.offered',
+  accepted: 'request.chip.accepted',
+  rejected: 'request.chip.rejected',
+  cancelled: 'request.chip.cancelled',
+};
+
+const VISIT_CHIP: Record<VisitState, MessageKey> = {
+  pending: 'request.chip.waiting',
+  accepted: 'request.chip.accepted',
+  rejected: 'request.chip.rejected',
+};
+
 /** One row of the conversation: a request, or the shop's answer to one. */
 export type RequestItem = {
   key: string;
@@ -232,9 +255,15 @@ export function RequestCard({ item }: { item: RequestItem }) {
               <span
                 className={`shrink-0 rounded-full px-2 py-0.5 text-caption font-medium ${TONE[state]}`}
               >
-                {t(kind === 'credit' ? CREDIT_LABEL[state as CreditState] : VISIT_LABEL[state as VisitState])}
+                {t(kind === 'credit' ? CREDIT_CHIP[state as CreditState] : VISIT_CHIP[state as VisitState])}
               </span>
             </div>
+
+            {kind === 'visit' && visit?.assignedTo ? (
+              <p className="mt-1 text-caption text-muted-foreground">
+                {t('visit.assigned', { name: visit.assignedTo })}
+              </p>
+            ) : null}
 
             {kind === 'credit' && amount !== null ? (
               <p className="mt-1 font-serif text-subheading lining-nums tabular-nums">
@@ -278,13 +307,17 @@ export function ShopDecisionCard({ item }: { item: RequestItem }) {
     kind === 'credit'
       ? t(CREDIT_LABEL[state as CreditState])
       : t(VISIT_LABEL[state as VisitState]);
+  const chip =
+    kind === 'credit'
+      ? t(CREDIT_CHIP[state as CreditState])
+      : t(VISIT_CHIP[state as VisitState]);
 
   return (
     <article className="rounded-lg border border-border bg-muted/60 p-3">
       <div className="flex items-start justify-between gap-2">
         <p className="text-caption font-medium text-muted-foreground">{t('chat.request.shopAnswer')}</p>
         <span className={`shrink-0 rounded-full px-2 py-0.5 text-caption font-medium ${TONE[state]}`}>
-          {label}
+          {chip}
         </span>
       </div>
 
@@ -366,7 +399,7 @@ function RequestDetail({ item, onClose }: { item: RequestItem; onClose: () => vo
             {kind === 'credit' ? t('shop.credit.title') : t('shop.visit.title')}
           </p>
           <span className={`shrink-0 rounded-full px-2 py-0.5 text-caption font-medium ${TONE[state]}`}>
-            {t(kind === 'credit' ? CREDIT_LABEL[state as CreditState] : VISIT_LABEL[state as VisitState])}
+            {t(kind === 'credit' ? CREDIT_CHIP[state as CreditState] : VISIT_CHIP[state as VisitState])}
           </span>
         </div>
 

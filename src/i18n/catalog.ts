@@ -979,6 +979,15 @@ export const en = {
   /* The two-line answer a shop gives to a request, drawn on its own side of the
      thread rather than folded into the farmer's original card. */
   'chat.request.shopAnswer': 'Shop’s answer',
+  /* Chips are short on purpose: "Field visit requested · waiting for an answer"
+     is a sentence, and as a pill beside a title it ran out of the card. The title
+     already says what the request is, so the pill only names the state. */
+  'request.chip.waiting': 'Waiting',
+  'request.chip.reviewing': 'Under review',
+  'request.chip.offered': 'Offer sent',
+  'request.chip.accepted': 'Accepted',
+  'request.chip.rejected': 'Declined',
+  'request.chip.cancelled': 'Closed',
   'chat.request.details': 'Request details',
   'chat.request.yourWords': 'Your words',
   'chat.request.tapHint': 'Tap to see the full request',
@@ -2720,6 +2729,12 @@ const urBase = {
   'visit.assigned': '{name} کو بھیجا جائے گا',
   'visit.scheduled': 'دورے کا وقت: {when}',
   'chat.request.shopAnswer': 'دوکان کا جواب',
+  'request.chip.waiting': 'انتظار',
+  'request.chip.reviewing': 'زیرِ غور',
+  'request.chip.offered': 'پیشکش بھیجی',
+  'request.chip.accepted': 'قبول',
+  'request.chip.rejected': 'مسترد',
+  'request.chip.cancelled': 'بند',
   'chat.request.details': 'درخواست کی تفصیل',
   'chat.request.yourWords': 'آپ کے الفاظ',
   'chat.request.tapHint': 'پوری درخواست دیکھنے کے لیے دبائیں',

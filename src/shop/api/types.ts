@@ -39,6 +39,21 @@ export type ShopOffer = {
   status: string;
 };
 
+/**
+ * A person the shop named, from a string or from the row it points at.
+ *
+ * The dealer's `visits.assigned_to` is a `uuid` into its own staff table, and a
+ * uuid printed on the farmer's card is not a name. So a value is only taken when
+ * it reads as a name: either a plain string that is not an id, or the `name` of the
+ * object a backend that resolved the person sends back.
+ */
+function personName(value: unknown): string | null {
+  const direct = text(value);
+  if (direct) return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(direct) ? null : direct;
+  const row = record(value);
+  return text(firstOf(row, ['name', 'full_name', 'fullName', 'display_name', 'displayName']));
+}
+
 export type ShopVisit = {
   id: string;
   purpose: string | null;
@@ -502,8 +517,19 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
         window: text(firstOf(visit, ['window', 'preferred_window', 'day'])),
         status: (text(visit.status) ?? 'unknown').toLowerCase(),
         createdAt: text(firstOf(visit, ['created_at', 'createdAt', 'requested_at'])),
-        assignedTo: text(
-          firstOf(visit, ['assigned_to', 'assignedTo', 'assignee', 'visitor_name', 'staff_name']),
+        assignedTo: personName(
+          firstOf(visit, [
+            'assigned_name',
+            'assignedName',
+            'assignee_name',
+            'assigneeName',
+            'staff_name',
+            'visitor_name',
+            'assigned_person',
+            'assignee',
+            'assigned_to',
+            'assignedTo',
+          ]),
         ),
         scheduledFor: text(
           firstOf(visit, [
