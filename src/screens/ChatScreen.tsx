@@ -5,7 +5,6 @@ import {
   ChevronRight,
   CircleAlert,
   Clock,
-  Image as ImageIcon,
   MessageCircle,
   Mic,
   Plus,
@@ -27,7 +26,12 @@ import type { MessageKey } from '@/i18n/catalog';
 import { initialsOf } from '@/lib/initials';
 import { useSession } from '@/session/SessionProvider';
 import { useShopApi } from '@/shop/ShopApiProvider';
-import { ChatRequestCards } from '@/shop/ChatRequestCards';
+import {
+  RequestCard,
+  ShopDecisionCard,
+  requestTimeline,
+  type RequestItem,
+} from '@/shop/ChatRequestCards';
 import { OrderCards } from '@/orders/OrderWidgets';
 import { ShopConnectSheet, ShopRequestSheet } from '@/shop/ShopRequestSheet';
 import { PhotoBubble } from '@/chat/PhotoBubble';
@@ -162,7 +166,6 @@ export function ChatScreen({
   const photoInput = useRef<HTMLInputElement | null>(null);
   /* The gallery is a second door on purpose: `capture` forces the camera, and a
      farmer who already has the photo should not have to retake it. */
-  const galleryInput = useRef<HTMLInputElement | null>(null);
 
   /**
    * One recording, handed to the shop.
@@ -378,6 +381,39 @@ export function ChatScreen({
 
   const openMessages = chat.openThreadKey ? chat.messages(chat.openThreadKey) : null;
 
+  /*
+   * The thread as one sequence.
+   *
+   * Requests and visits were drawn as a block under the last bubble, so a request
+   * made yesterday sat below a message sent a minute ago — the opposite of what the
+   * conversation says happened. Both sides of a request are now rows with a time of
+   * their own and are sorted among the messages: the farmer's request where he made
+   * it, the shop's answer where the shop gave it.
+   */
+  const threadRequests = useMemo<RequestItem[]>(() => {
+    const thread = chat.openThreadKey ? shop.threads[chat.openThreadKey] : undefined;
+    return chat.live && thread ? requestTimeline(thread) : [];
+  }, [chat.live, chat.openThreadKey, shop.threads]);
+
+  const rows = useMemo(() => {
+    type Row = { key: string; at: number; message?: ChatMessage; request?: RequestItem };
+    const list: Row[] = [];
+    /* A message the shop has not dated yet keeps its place after the last dated one
+       instead of jumping to 1970. */
+    let last = 0;
+    (openMessages ?? []).forEach((message, index) => {
+      const parsed = message.sentAt ? Date.parse(message.sentAt) : Number.NaN;
+      if (Number.isFinite(parsed)) last = parsed;
+      list.push({
+        key: `m-${message.id}`,
+        at: Number.isFinite(parsed) ? parsed : last + index / 1000,
+        message,
+      });
+    });
+    for (const item of threadRequests) list.push({ key: item.key, at: item.at, request: item });
+    return list.sort((a, b) => a.at - b.at);
+  }, [openMessages, threadRequests]);
+
   if (chat.openThreadKey !== null) {
     const dealerId = chat.openThreadKey;
     /*
@@ -587,8 +623,26 @@ export function ChatScreen({
         ) : null}
 
         <div ref={threadScroll} className="min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-4">
-          {openMessages && openMessages.length > 0 ? (
-            openMessages.map((message: ChatMessage) => {
+          {rows.length > 0 ? (
+            rows.map((row) => {
+              if (row.request) {
+                const item = row.request;
+                return (
+                  <div
+                    key={row.key}
+                    className={`flex ${item.side === 'farmer' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div className="w-[86%] max-w-[86%]">
+                      {item.side === 'farmer' ? (
+                        <RequestCard item={item} />
+                      ) : (
+                        <ShopDecisionCard item={item} />
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+              const message = row.message as ChatMessage;
               const mine = message.from === 'me';
               return (
                 <div key={message.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
@@ -684,13 +738,6 @@ export function ChatScreen({
             </p>
           )}
 
-          {/*
-            Credit and a field visit, as the things they are: a request with a state
-            and an amount, in the conversation it was made in. They used to live in a
-            strip above the composer where only an open offer was ever shown, so a
-            request the shop had answered simply disappeared from the thread.
-          */}
-          {chat.live ? <ChatRequestCards shopId={dealerId} /> : null}
           {/* The orders placed with this shop, in the conversation they were
               placed in. The dealer's answer is a card too, so a counteroffer is
               answered where it can be read beside the request it changes. */}
@@ -766,11 +813,19 @@ export function ChatScreen({
               one is actually sent, and said then.
             */}
             <>
+                {/*
+                  One door, two ways in.
+
+                  The gallery icon is gone. A plain image picker with no `capture`
+                  hint is what opens the phone's own chooser, so this single button
+                  offers the camera *and* the gallery — which is what the two icons
+                  were doing, at twice the width and with the camera one guessing at
+                  a rear lens the phone may not have.
+                */}
                 <input
                   ref={photoInput}
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
-                  capture="environment"
                   className="sr-only"
                   onChange={(event) => {
                     const file = event.target.files?.[0];
@@ -785,29 +840,6 @@ export function ChatScreen({
                   className="grid size-9 shrink-0 place-items-center rounded-full text-muted-foreground"
                 >
                   <Camera className="size-5" aria-hidden />
-                </button>
-
-                {/* The camera opens the camera; this one opens the gallery. Both are
-                    needed: a farmer photographing a leaf and a farmer sending a photo
-                    the shop already sent them take different paths in. */}
-                <input
-                  ref={galleryInput}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  className="sr-only"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = '';
-                    if (file) sendPhoto(file);
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => galleryInput.current?.click()}
-                  aria-label={t('chat.photo.pick')}
-                  className="grid size-9 shrink-0 place-items-center rounded-full text-muted-foreground"
-                >
-                  <ImageIcon className="size-5" aria-hidden />
                 </button>
             </>
 
