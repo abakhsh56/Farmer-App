@@ -23,6 +23,12 @@
  * `providerStatus()` exists so the answer to "is the key working?" is checkable
  * without ever printing the key: it reports *which* providers are configured and
  * which one is active, which is exactly what a health endpoint should say.
+ *
+ * The Groq (OpenAI-compatible) path has no vision model, so image diagnosis
+ * has a separate Gemini branch: `completeVision()` sends the photo to
+ * `gemini-3.8-flash` (`GEMINI_VISION_MODEL`) as Gemini `inlineData`. It is
+ * inactive until `GEMINI_API_KEY` exists — the same key voice already uses —
+ * and it never changes which model answers text chat.
  */
 
 // The Edge runtime supplies the real global. The app's TypeScript project does
@@ -94,11 +100,48 @@ function modelChain(): string[] {
   return chain;
 }
 
+/**
+ * The vision chain: the configured vision model followed by the same Flash
+ * fallbacks as the text path. Every model in the chain is a Gemini Flash model
+ * and therefore accepts image input. It does not depend on `activeProvider()`:
+ * vision is always Gemini, even when text chat runs on the OpenAI-compatible
+ * (Groq) path.
+ */
+function visionChain(): string[] {
+  const configured = env('GEMINI_FALLBACK_MODELS');
+  const fallbacks = configured
+    ? configured.split(',').map((name) => name.trim()).filter((name) => name.length > 0)
+    : GEMINI_FALLBACK_MODELS;
+  const chain = [visionModelName()];
+  for (const name of fallbacks) {
+    if (!chain.includes(name)) chain.push(name);
+  }
+  return chain;
+}
+
 export type ProviderName = 'openai' | 'gemini';
 
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant';
   content: string;
+};
+
+/**
+ * One part of a vision message: plain text, or an image carried as a data URL.
+ *
+ * The diagnose path builds exactly this shape (`{type:'text'}` plus an
+ * optional `{type:'image_url'}`), so the vision branch takes it as-is instead
+ * of asking the caller to flatten an image into a string.
+ */
+export type VisionPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+/** A message for a vision call. System messages are text-only; a user message
+ *  may carry image parts alongside text. */
+export type VisionMessage = {
+  role: 'system' | 'user' | 'assistant';
+  content: string | VisionPart[];
 };
 
 export type ModelReply = {
@@ -201,6 +244,28 @@ export function modelConfigured(): boolean {
 }
 
 /**
+ * The Gemini model used for image diagnosis.
+ *
+ * `GEMINI_VISION_MODEL` is the dedicated knob; it falls back to the text
+ * model's `GEMINI_MODEL` (a Flash model either way) and then to the
+ * `gemini-3.8-flash` default. The same `GEMINI_API_KEY` server secret that
+ * authorizes voice authorizes this model — no new secret is needed.
+ */
+export function visionModelName(): string {
+  return env('GEMINI_VISION_MODEL', 'GEMINI_MODEL', 'AI_MODEL') ?? GEMINI_DEFAULT_MODEL;
+}
+
+/**
+ * True only when a Gemini key exists. The vision branch is inactive without
+ * it: `completeVision()` answers `not_configured` and the diagnose handler
+ * keeps its existing unavailable behaviour. Nothing here creates a key, and
+ * no key is ever read from anywhere but the function environment.
+ */
+export function geminiVisionConfigured(): boolean {
+  return geminiKey() !== null;
+}
+
+/**
  * What the health endpoint reports.
  *
  * Booleans only — never the key, not even a prefix. A health endpoint that leaks
@@ -216,6 +281,9 @@ export function providerStatus(): {
   /** True when an OpenAI-compatible gateway overrides the vendor URL. The URL
    *  itself is not reported, and keys never are. */
   gateway: boolean;
+  /** Gemini vision fallback for diagnose: configured only when GEMINI_API_KEY
+   *  exists. A model name and a boolean only — never the key. */
+  vision: { configured: boolean; model: string | null };
 } {
   const active = activeProvider();
   return {
@@ -225,6 +293,10 @@ export function providerStatus(): {
     fallbacks: active ? modelChain().slice(1) : [],
     available: { openai: openAiUsable(), gemini: geminiKey() !== null },
     gateway: openAiGateway() !== null,
+    vision: {
+      configured: geminiKey() !== null,
+      model: geminiKey() !== null ? visionModelName() : null,
+    },
   };
 }
 
@@ -448,6 +520,140 @@ async function callGemini(
   return { ok: true, text };
 }
 
+/**
+ * Gemini vision call: the same vendor and key as `callGemini`, but message
+ * parts are carried through instead of flattened to text.
+ *
+ * This is the piece the shared text path cannot do: `callGemini` maps every
+ * message to `parts: [{text}]`, so an image part would arrive at Google as a
+ * JSON array inside a text field and be rejected. Here an `image_url` part
+ * becomes Gemini `inlineData` (`{mimeType, data}`), which is how
+ * `generateContent` accepts an inline photo.
+ *
+ * The image must be a `data:image/` URL. Anything else is refused outright
+ * (`malformed`) rather than answered from a text-only prompt — a model asked
+ * to describe a photo it was never sent will invent one.
+ */
+async function callGeminiVision(
+  messages: VisionMessage[],
+  opts: {
+    json?: boolean;
+    temperature?: number;
+    maxTokens?: number;
+    thinkingLevel?: 'low' | 'medium' | 'high';
+    signal: AbortSignal;
+  },
+  model: string,
+): Promise<CallReply> {
+  const key = geminiKey();
+  if (!key) return { ok: false, reason: 'not_configured', detail: 'GEMINI_API_KEY is not set.' };
+
+  const textOf = (content: string | VisionPart[]): string =>
+    typeof content === 'string'
+      ? content
+      : content.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
+
+  /** Maps one message's content to Gemini parts; null when an image is not a data URL. */
+  const partsFor = (content: string | VisionPart[]): Array<Record<string, unknown>> | null => {
+    if (typeof content === 'string') return [{ text: content }];
+    const parts: Array<Record<string, unknown>> = [];
+    for (const part of content) {
+      if (part.type === 'text') {
+        parts.push({ text: part.text });
+        continue;
+      }
+      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(part.image_url.url);
+      if (!match) return null;
+      parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
+    }
+    return parts;
+  };
+
+  const systemText = messages
+    .filter((m) => m.role === 'system')
+    .map((m) => textOf(m.content))
+    .join('\n\n');
+
+  const contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = [];
+  for (const m of messages) {
+    if (m.role === 'system') continue;
+    const parts = partsFor(m.content);
+    if (parts === null) {
+      return {
+        ok: false,
+        reason: 'malformed',
+        detail: 'A vision image must be a data:image URL.',
+      };
+    }
+    contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts });
+  }
+
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        contents,
+        ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+        generationConfig: {
+          temperature: opts.temperature ?? 0.2,
+          maxOutputTokens: opts.maxTokens ?? 700,
+          /* Same rule as the text path: `thinkingLevel` only exists on the
+             3.x models; sending it to 2.5 is a 400. */
+          ...(opts.thinkingLevel && /^gemini-3/.test(model)
+            ? { thinkingConfig: { thinkingLevel: opts.thinkingLevel } }
+            : {}),
+          ...(opts.json ? { responseMimeType: 'application/json' } : {}),
+        },
+      }),
+      signal: opts.signal,
+    },
+  );
+
+  if (!response.ok) {
+    return {
+      ok: false,
+      reason: response.status === 429 ? 'rate_limited' : 'unreachable',
+      detail: await providerDetail(response, 'Gemini', model),
+      status: response.status,
+      retryAfterMs: retryAfterMs(response.headers.get('retry-after')),
+    };
+  }
+
+  let payload: {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string }> };
+      finishReason?: string;
+    }>;
+    promptFeedback?: { blockReason?: string };
+  };
+  try {
+    payload = (await response.json()) as typeof payload;
+  } catch {
+    return { ok: false, reason: 'malformed', detail: 'Gemini returned a malformed response.' };
+  }
+
+  if (payload.promptFeedback?.blockReason) {
+    return { ok: false, reason: 'refused', detail: `Gemini blocked the prompt (${payload.promptFeedback.blockReason}).` };
+  }
+
+  const candidate = payload.candidates?.[0];
+  const text =
+    candidate?.content?.parts?.map((p) => p.text ?? '').join('').trim() ?? '';
+
+  if (candidate?.finishReason === 'SAFETY') {
+    return { ok: false, reason: 'refused', detail: 'The model declined to answer.' };
+  }
+  /* Gemini reports a capped reply as MAX_TOKENS, and the text stops mid-sentence. */
+  if (candidate?.finishReason === 'MAX_TOKENS') {
+    return { ok: false, reason: 'malformed', detail: 'The model ran out of output tokens before finishing.' };
+  }
+  if (text.length === 0) return { ok: false, reason: 'empty', detail: 'The model returned an empty answer.' };
+
+  return { ok: true, text };
+}
+
 /* -------------------------------------------------------------------------- */
 /* Entry point                                                                */
 /* -------------------------------------------------------------------------- */
@@ -570,6 +776,132 @@ export async function complete(
     detail: 'The model did not answer in time.',
   };
   return { ...failure, provider, model: models[0] ?? null, attempts };
+}
+
+/**
+ * Image diagnosis through Gemini, as a fallback for the Groq (OpenAI-compatible)
+ * text path, which has no vision model.
+ *
+ * Inactive until the key exists: without `GEMINI_API_KEY` it returns
+ * `not_configured` and never calls the vendor. The same key already authorizes
+ * voice (`api/tts.ts`), so enabling this branch needs no new secret — only the
+ * key AB has not created yet.
+ *
+ * The reply contract is the same as `complete()`: strict JSON when `json` is
+ * set, the same `ModelReply` shape, the same retry/cooldown discipline, the
+ * same model-chain behaviour. The 70% confidence threshold and the
+ * knowledge-base gating are not decided here — they live in `handleDiagnose`
+ * and apply identically whichever provider described the image.
+ *
+ * The caller owns provider selection: this function always uses Gemini. It is
+ * wired in by the diagnose handler (or its fallback logic), never by
+ * `activeProvider()`, so enabling it cannot change which model answers text
+ * chat.
+ */
+export async function completeVision(
+  messages: VisionMessage[],
+  opts: {
+    json?: boolean;
+    temperature?: number;
+    maxTokens?: number;
+    /** Total budget across attempts and models. */
+    timeoutMs?: number;
+    /** Per-attempt cap; the remainder of the total budget is still respected. */
+    attemptTimeoutMs?: number;
+    maxAttempts?: number;
+    /** Base for exponential backoff; jitter is added per attempt. */
+    retryBaseMs?: number;
+    thinkingLevel?: 'low' | 'medium' | 'high';
+  } = {},
+): Promise<ModelReply> {
+  if (!geminiKey()) {
+    return {
+      ok: false,
+      reason: 'not_configured',
+      detail: 'Gemini vision is not configured. Set GEMINI_API_KEY as a function secret.',
+      provider: 'gemini',
+      model: null,
+      attempts: 0,
+    };
+  }
+
+  const chain = visionChain();
+  const now = Date.now();
+  const ready = chain.filter((name) => (cooldowns.get(name) ?? 0) <= now);
+  // When every model is cooling down, one of them has probably recovered.
+  const models = ready.length > 0 ? ready : chain;
+  const maxAttempts = Math.max(1, Math.min(opts.maxAttempts ?? 3, 4));
+  const deadline = Date.now() + Math.max(1_000, opts.timeoutMs ?? 25_000);
+  let last: CallFailure | null = null;
+  let attempts = 0;
+
+  for (const model of models) {
+    if (last && !switchable(last)) break;
+    let modelAttempts = 0;
+
+    while (modelAttempts < maxAttempts) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+
+      modelAttempts += 1;
+      attempts += 1;
+      const controller = new AbortController();
+      const attemptMs = Math.min(opts.attemptTimeoutMs ?? 12_000, remaining);
+      const timer = setTimeout(() => controller.abort(), attemptMs);
+
+      try {
+        const reply = await callGeminiVision(messages, { ...opts, signal: controller.signal }, model);
+        if (reply.ok) {
+          cooldowns.delete(model);
+          return { ok: true, text: reply.text, model, provider: 'gemini', attempts };
+        }
+        last = reply;
+        // A model that says it cannot serve is skipped, not retried twice, and
+        // it is left out of the next request for a while.
+        if (switchable(reply)) {
+          cooldowns.set(model, Date.now() + MODEL_COOLDOWN_MS);
+          break;
+        }
+        if (!retryable(reply) || modelAttempts >= maxAttempts) break;
+      } catch (error) {
+        const name = error instanceof Error ? error.name : '';
+        const message = error instanceof Error ? error.message : 'unknown error';
+        const timedOut = name === 'AbortError' || /abort/i.test(message);
+        last = {
+          ok: false,
+          reason: 'unreachable',
+          detail: timedOut
+            ? 'The model did not answer in time.'
+            : 'The model could not be reached.',
+          timedOut,
+        };
+        // A model that runs past its cap is behaving like a model that is not
+        // serving; the next one may answer inside the remaining budget.
+        if (timedOut || modelAttempts >= maxAttempts) {
+          if (timedOut) cooldowns.set(model, Date.now() + MODEL_COOLDOWN_MS);
+          break;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      const backoff = Math.min(opts.retryBaseMs ?? 250, 2_000) * 2 ** (modelAttempts - 1);
+      const wait = last.retryAfterMs !== undefined
+        ? Math.min(last.retryAfterMs, left)
+        : Math.min(backoff + Math.floor(Math.random() * 100), left);
+      if (wait <= 0) continue;
+      await sleep(wait);
+    }
+  }
+
+  const failure = last ?? {
+    ok: false as const,
+    reason: 'unreachable' as const,
+    detail: 'The model did not answer in time.',
+  };
+  return { ...failure, provider: 'gemini', model: models[0] ?? null, attempts };
 }
 
 /** True when another model in the chain is worth trying instead of retrying this one. */
