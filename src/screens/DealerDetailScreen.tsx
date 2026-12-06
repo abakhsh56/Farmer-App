@@ -405,6 +405,18 @@ export function DealerDetailScreen({
                   />
                 ) : null}
               </div>
+              {/* The check belongs to the name, so its date reads right under it
+                  instead of in a second "Verified" block further down the page. */}
+              {verified && entry.verifiedAt !== null ? (
+                <p className="mt-1 text-caption text-muted-foreground">
+                  {t('dealer.profile.verifiedOn', {
+                    date: formatDay(new Date(entry.verifiedAt), locale),
+                  })}
+                  {entry.establishedYear
+                    ? ` · ${t('dealer.detail.since', { year: entry.establishedYear })}`
+                    : ''}
+                </p>
+              ) : null}
             </div>
           </div>
 
@@ -701,31 +713,15 @@ export function DealerDetailScreen({
             <p className="mt-2 text-caption text-muted-foreground">{t('dealer.profile.rankNote')}</p>
           </div>
 
-          {/* Verification, said once and plainly. An unverified shop is not a bad
-              shop — it is a shop whose papers this app has not seen. */}
-          {verified && entry.verifiedAt !== null ? (
-            <div>
-              <p className="flex items-center gap-1.5 text-body-sm font-medium text-brand">
-                <ShieldCheck className="size-4" aria-hidden />
-                {t('dealers.verified')}
-              </p>
-              <p className="mt-1 text-caption text-muted-foreground">
-                {t('dealer.profile.verifiedOn', {
-                  date: formatDay(new Date(entry.verifiedAt), locale),
-                })}
-              </p>
-              {entry.establishedYear ? (
-                <p className="mt-1 text-caption text-muted-foreground">
-                  {t('dealer.detail.since', { year: entry.establishedYear })}
-                </p>
-              ) : null}
-            </div>
-          ) : (
+          {/* An unverified shop is not a bad shop — it is a shop whose papers
+              this app has not seen. A verified shop already wears the check by its
+              name, with the date beneath it. */}
+          {!verified ? (
             <p className="flex items-start gap-2 rounded-md bg-amber-50 px-3 py-2.5 text-caption text-amber-800 dark:bg-amber-500/20 dark:text-amber-100">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               {t('dealer.profile.unverified')}
             </p>
-          )}
+          ) : null}
 
           <p className="rounded-md bg-muted px-3.5 py-3 text-body-sm text-muted-foreground">
             {t('dealer.profile.checked')}

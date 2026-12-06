@@ -1,4 +1,4 @@
-import { Check, MessageCircle, Plus, Search, ShieldCheck } from 'lucide-react';
+import { Check, MessageCircle, Plus, Search, ShieldCheck, Store } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -696,6 +696,13 @@ export function DealersScreen({
                               {subtitle}
                             </span>
                           ) : null}
+                          {/* Whose shelf this bag is on: a listing is one shop's
+                              own price and stock, so the shop is part of what the
+                              row says — not something learned after opening it. */}
+                          <span className="mt-0.5 flex items-center gap-1 text-caption text-muted-foreground">
+                            <Store className="size-3 shrink-0" aria-hidden />
+                            <span className="truncate">{name}</span>
+                          </span>
                           <span className="mt-1 block text-label font-medium tabular-nums">
                             {hit.product.unitPrice !== null
                               ? formatMoney(hit.product.unitPrice, locale, t)
@@ -734,7 +741,7 @@ export function DealersScreen({
                           );
                         }}
                         aria-label={t('cart.add', { name: hit.product.name })}
-                        className="grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground motion-safe:transition-transform motion-safe:active:scale-95"
+                        className="grid size-9 shrink-0 place-items-center rounded-full bg-brand-soft text-brand motion-safe:transition-transform motion-safe:active:scale-95"
                       >
                         <Plus className="size-4" aria-hidden />
                       </button>
