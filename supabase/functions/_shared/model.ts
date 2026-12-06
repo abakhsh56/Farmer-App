@@ -36,6 +36,16 @@ const OPENAI_DEFAULT_MODEL = 'gpt-4o-mini';
 const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash';
 
 /**
+ * The vision model used for crop diagnosis only.
+ *
+ * Groq's text models cannot see an image, so diagnose goes through this model
+ * on the same OpenAI-compatible gateway. The default is the vision model
+ * proven live on this account (HTTP 200 on a real image test, 2026-12-07);
+ * override it with OPENAI_VISION_MODEL as a function secret.
+ */
+const OPENAI_VISION_DEFAULT_MODEL = 'qwen/qwen3.8-27b';
+
+/**
  * Models tried, in order, when the primary one is not serving.
  *
  * A hosted model is not always available: `gemini-3.8-flash` answered
@@ -96,9 +106,15 @@ function modelChain(): string[] {
 
 export type ProviderName = 'openai' | 'gemini';
 
+/** One content part of a chat message. Image parts carry a data URL. */
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  /** Text, or a mix of text and image parts for vision calls. */
+  content: string | ChatContentPart[];
 };
 
 export type ModelReply = {
@@ -196,6 +212,21 @@ export function modelName(): string {
   return env('OPENAI_MODEL', 'AI_MODEL') ?? OPENAI_DEFAULT_MODEL;
 }
 
+/** The vision model diagnose uses, on the OpenAI-compatible gateway. */
+export function visionModelName(): string {
+  return env('OPENAI_VISION_MODEL', 'AI_VISION_MODEL') ?? OPENAI_VISION_DEFAULT_MODEL;
+}
+
+/**
+ * True when a vision model can serve diagnose: the active provider is the
+ * OpenAI-compatible one. The Gemini transport cannot carry image parts, so a
+ * Gemini-only deployment reports vision as unconfigured rather than letting
+ * diagnose pretend the image was analysed.
+ */
+export function visionConfigured(): boolean {
+  return activeProvider() === 'openai';
+}
+
 export function modelConfigured(): boolean {
   return activeProvider() !== null;
 }
@@ -216,6 +247,8 @@ export function providerStatus(): {
   /** True when an OpenAI-compatible gateway overrides the vendor URL. The URL
    *  itself is not reported, and keys never are. */
   gateway: boolean;
+  /** Whether crop diagnosis can see an image, and which vision model it uses. */
+  vision: { configured: boolean; model: string | null };
 } {
   const active = activeProvider();
   return {
@@ -225,6 +258,10 @@ export function providerStatus(): {
     fallbacks: active ? modelChain().slice(1) : [],
     available: { openai: openAiUsable(), gemini: geminiKey() !== null },
     gateway: openAiGateway() !== null,
+    vision: {
+      configured: visionConfigured(),
+      model: visionConfigured() ? visionModelName() : null,
+    },
   };
 }
 
@@ -365,16 +402,35 @@ async function callGemini(
   const key = geminiKey();
   if (!key) return { ok: false, reason: 'not_configured', detail: 'GEMINI_API_KEY is not set.' };
 
+  /*
+   * The Gemini transport cannot carry image parts: it maps every message to a
+   * single text part, so an image would be serialised into the text field and
+   * rejected — or worse, silently dropped while the caller believes the image
+   * was analysed. Refuse loudly instead; vision goes through completeVision().
+   */
+  if (messages.some((m) => Array.isArray(m.content))) {
+    return {
+      ok: false,
+      reason: 'refused',
+      detail: 'This provider path cannot carry image content. Use the vision model.',
+    };
+  }
+
+  const textOf = (m: ChatMessage): string =>
+    typeof m.content === 'string'
+      ? m.content
+      : m.content.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
+
   const systemText = messages
     .filter((m) => m.role === 'system')
-    .map((m) => m.content)
+    .map((m) => textOf(m))
     .join('\n\n');
 
   const contents = messages
     .filter((m) => m.role !== 'system')
     .map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
+      parts: [{ text: textOf(m) }],
     }));
 
   const response = await fetch(
@@ -570,6 +626,69 @@ export async function complete(
     detail: 'The model did not answer in time.',
   };
   return { ...failure, provider, model: models[0] ?? null, attempts };
+}
+
+/**
+ * One vision completion, for crop diagnosis only.
+ *
+ * Diagnose runs on the vision model (OPENAI_VISION_MODEL, default
+ * qwen/qwen3.8-27b) through the same OpenAI-compatible gateway as chat — the
+ * text model cannot see an image, so routing diagnose through `complete()`
+ * would ask a blind model to describe a photo. Exactly one provider call is
+ * made per scan: no retries, so one scan costs one vision call.
+ *
+ * Gemini is not served here: the Gemini transport cannot carry image parts
+ * (see callGemini), and the Gemini vision branch is a separate change. When
+ * the active provider is not the OpenAI-compatible one, this reports
+ * not_configured instead of pretending the image was analysed.
+ */
+export async function completeVision(
+  messages: ChatMessage[],
+  opts: {
+    json?: boolean;
+    temperature?: number;
+    maxTokens?: number;
+    /** Total budget for the single attempt. */
+    timeoutMs?: number;
+  } = {},
+): Promise<ModelReply> {
+  const provider = activeProvider();
+  if (provider !== 'openai') {
+    return {
+      ok: false,
+      reason: 'not_configured',
+      detail: 'Crop diagnosis needs a vision model on the OpenAI-compatible gateway. Set OPENAI_VISION_MODEL as a function secret.',
+      provider,
+      model: null,
+      attempts: 0,
+    };
+  }
+  const model = visionModelName();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1_000, opts.timeoutMs ?? 25_000));
+  try {
+    const reply = await callOpenAi(messages, { ...opts, signal: controller.signal }, model);
+    if (reply.ok) {
+      return { ok: true, text: reply.text, model, provider, attempts: 1 };
+    }
+    return { ...reply, provider, model, attempts: 1 };
+  } catch (error) {
+    const name = error instanceof Error ? error.name : '';
+    const message = error instanceof Error ? error.message : 'unknown error';
+    const timedOut = name === 'AbortError' || /abort/i.test(message);
+    return {
+      ok: false,
+      reason: 'unreachable',
+      detail: timedOut
+        ? 'The vision model did not answer in time.'
+        : 'The vision model could not be reached.',
+      provider,
+      model,
+      attempts: 1,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** True when another model in the chain is worth trying instead of retrying this one. */

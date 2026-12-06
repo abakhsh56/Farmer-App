@@ -17,6 +17,10 @@
  *   POST /ai/diagnose  { imageRef, context }        → AiScanResult
  *   GET  /ai/health                                 → which pieces are configured
  *
+ * Diagnose runs on the vision model (OPENAI_VISION_MODEL, default
+ * qwen/qwen3.8-27b) through the same OpenAI-compatible gateway as chat; ask
+ * stays on the text model. One vision call is made per scan.
+ *
  * The shape of the reply is the client's `AiAnswer`/`AiScanResult` contract.
  * Nothing is invented to fill a gap: when the knowledge base does not cover the
  * question, the reply is `not_covered` with an escalation, which is what the
@@ -42,7 +46,15 @@ import {
   retrievalTextBilingual,
   type KnowledgeHit,
 } from '../_shared/knowledge.ts';
-import { complete, modelConfigured, parseJsonObject, providerStatus } from '../_shared/model.ts';
+import {
+  complete,
+  completeVision,
+  modelConfigured,
+  parseJsonObject,
+  providerStatus,
+  visionConfigured,
+  type ChatContentPart,
+} from '../_shared/model.ts';
 import { appContextBlock, hasProductListings } from '../_shared/appContext.ts';
 import { loadAppKnowledge, type AppKnowledge } from '../_shared/appKnowledge.ts';
 import {
@@ -127,6 +139,22 @@ type AiScanResult = {
   diagnosis: string | null;
   confidence: number;
   uncertaintyKey: string | null;
+  /** Crop identified from the photo, when the model could name one. */
+  crop?: string | null;
+  /** Disease category from the vision description. */
+  category?: 'fungal' | 'bacterial' | 'viral' | 'pest' | 'nutrient' | 'other' | 'none' | null;
+  /** Severity only when reliably visible in the photo; otherwise null. */
+  severity?: 'low' | 'moderate' | 'severe' | null;
+  symptoms?: string[];
+  causes?: string[];
+  /**
+   * General cultural steps only — never a chemical, dose or product name.
+   * The authoritative treatment and product come from the matched knowledge
+   * entry, via the product chain below.
+   */
+  treatment?: string | null;
+  prevention?: string[];
+  observations?: string[];
   product?: {
     canonicalId: string;
     name: string;
@@ -801,6 +829,47 @@ async function handleAsk(body: Record<string, unknown>, caller: AuthedCaller): P
   return json(answer);
 }
 
+/** Bounded string list from a model reply; anything else becomes empty. */
+function stringList(value: unknown, limit = 8): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .slice(0, limit);
+}
+
+/** Optional text from a model reply; blank or non-string becomes null. */
+function optionalText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  return text.length > 0 ? text : null;
+}
+
+const DISEASE_CATEGORIES = new Set([
+  'fungal',
+  'bacterial',
+  'viral',
+  'pest',
+  'nutrient',
+  'other',
+  'none',
+]);
+
+function categoryOf(value: unknown): AiScanResult['category'] {
+  return typeof value === 'string' && DISEASE_CATEGORIES.has(value)
+    ? value as NonNullable<AiScanResult['category']>
+    : null;
+}
+
+const SEVERITIES = new Set(['low', 'moderate', 'severe']);
+
+function severityOf(value: unknown): AiScanResult['severity'] {
+  return typeof value === 'string' && SEVERITIES.has(value)
+    ? value as NonNullable<AiScanResult['severity']>
+    : null;
+}
+
 /**
  * Diagnosis is a two-stage pipeline, and the order matters.
  *
@@ -813,6 +882,15 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
   const rawImage = typeof body.imageRef === 'string' ? body.imageRef.trim() : '';
   if (!rawImage) return fail('An image reference is required.');
   if (rawImage.length > 6_000_000) return fail('The image is too large.', 413);
+  if (!rawImage.startsWith('data:image/')) {
+    /*
+     * The server holds no image bytes for any other reference (a blob: URL is
+     * meaningless outside the phone's browser, a storage URL is not fetched).
+     * Sending the prompt without an image would make the model describe a
+     * photo it never saw, so refuse before any quota is claimed.
+     */
+    return fail('Send the photo as a data URL.', 400);
+  }
 
   const requestId = requestIdOf(body);
   const controlClient = callerClient(caller.token);
@@ -865,39 +943,45 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
     ...(trusted.district ? { district: trusted.district } : {}),
   };
 
-  if (!modelConfigured()) {
+  if (!visionConfigured()) {
     outcome = 'fallback';
     errorCode = 'not_configured';
     await finish();
     return fail('Image diagnosis is temporarily unavailable.', 503);
   }
 
-  const isDataUrl = rawImage.startsWith('data:image/');
-  const userContent: Array<Record<string, unknown>> = [
+  /*
+   * One vision call for the whole scan. The prompt asks for the full
+   * structured result; treatment is general cultural steps only — never a
+   * chemical, dose or product name. Severity is null unless it is reliably
+   * visible, and an unclear photo must come back as "cannot tell" rather
+   * than a confident guess.
+   */
+  const userContent: ChatContentPart[] = [
     {
       type: 'text',
       text: [
         'Describe what is visible on this crop leaf or plant, and name the most likely problem.',
         `Crop: ${effective.cropCode ?? 'unknown'}, stage: ${effective.cropStage ?? 'unknown'}.`,
-        'Reply as JSON: {"problem": string, "symptoms": string[], "confidence": number, "is_agriculture": boolean}.',
-        'Set is_agriculture false if the image is not a plant. Do not name any pesticide, dose or product.',
+        'Reply as JSON only, with exactly these fields:',
+        '{"crop": string, "disease": string, "category": "fungal"|"bacterial"|"viral"|"pest"|"nutrient"|"other"|"none", "confidence": number 0-100, "severity": "low"|"moderate"|"severe"|null, "symptoms": string[], "causes": string[], "treatment": string|null, "prevention": string[], "observations": string[], "is_agriculture": boolean}.',
+        'Set is_agriculture false if the image is not a plant. Set severity null unless it is reliably visible in the photo. If the photo is unclear or you cannot tell what the problem is, set disease to an empty string and confidence below 50.',
+        'Treatment is general cultural steps only — never name a chemical, pesticide, dose or product.',
       ].join('\n'),
     },
+    { type: 'image_url', image_url: { url: rawImage } },
   ];
-  if (isDataUrl) {
-    userContent.push({ type: 'image_url', image_url: { url: rawImage } });
-  }
 
-  const reply = await complete(
+  const reply = await completeVision(
     [
       {
         role: 'system',
         content:
           'You are a plant pathologist. You describe what you see and you never recommend a chemical.',
       },
-      { role: 'user', content: userContent as unknown as string },
+      { role: 'user', content: userContent },
     ],
-    { json: true, maxTokens: 400, timeoutMs: 25_000, maxAttempts: 2 },
+    { json: true, maxTokens: 800, timeoutMs: 25_000 },
   );
 
   provider = reply.provider;
@@ -928,7 +1012,19 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
   }
 
   const isAgriculture = parsed.is_agriculture !== false;
-  const problem = safeDiagnosisLabel(parsed.problem);
+  // The structured prompt asks for "disease"; older replies used "problem".
+  const problem = safeDiagnosisLabel(parsed.disease ?? parsed.problem);
+
+  // Descriptive fields from the vision reply. Treatment is scrubbed the same
+  // way as a diagnosis label, so a chemical or dose in it becomes null.
+  const crop = optionalText(parsed.crop) ?? effective.cropCode ?? null;
+  const category = categoryOf(parsed.category);
+  const severity = severityOf(parsed.severity);
+  const symptoms = stringList(parsed.symptoms);
+  const causes = stringList(parsed.causes);
+  const treatment = safeDiagnosisLabel(parsed.treatment);
+  const prevention = stringList(parsed.prevention);
+  const observations = stringList(parsed.observations);
 
   if (!isAgriculture) {
     outcome = 'ok';
@@ -982,6 +1078,16 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
       diagnosis: problem,
       confidence: 25,
       uncertaintyKey: 'scan.notCovered.title',
+      // Descriptive fields only: with no knowledge entry there is no
+      // treatment or prevention to recommend, so those stay out.
+      crop,
+      category,
+      severity,
+      symptoms,
+      causes,
+      treatment: null,
+      prevention: [],
+      observations,
       citations: [],
       escalate: true,
       ...(requestId ? { requestId } : {}),
@@ -1012,6 +1118,14 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
     diagnosis: problem,
     confidence,
     uncertaintyKey: confidence < CONFIDENCE_THRESHOLD ? 'scan.uncertainty' : null,
+    crop,
+    category,
+    severity,
+    symptoms,
+    causes,
+    treatment,
+    prevention,
+    observations,
     ...(product ? { product } : {}),
     citations,
     escalate: confidence < CONFIDENCE_THRESHOLD,
