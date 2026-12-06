@@ -326,6 +326,8 @@ export type AiContext = {
   cropStage?: string;
   district?: string;
   language: string;
+  /** The symptom the farmer picked on the Scan screen, as a message key. */
+  symptom?: string;
   /** Freshness of the weather the answer may cite. */
   weatherUsable?: boolean;
   /** Recent behaviour, already weighted. Relevance only, never asserted as fact. */
@@ -421,6 +423,27 @@ export type AiScanResult = {
   escalate: boolean;
   /** Opaque id for feedback and retry deduplication; never a farmer id. */
   requestId?: string;
+  /**
+   * Structured diagnosis fields, returned by the vision diagnose path.
+   * All optional so an older gateway — and the development provider — remain
+   * valid responses: the UI renders what is present and never invents the rest.
+   */
+  /** Crop identified from the photo, when the model could name it. */
+  crop?: { code: string; name: string } | null;
+  /** What kind of problem this is, when the model could classify it. */
+  category?: 'disease' | 'pest' | 'nutrient' | 'other' | null;
+  /** How bad it looks, only when reliably identifiable from one photo. */
+  severity?: 'low' | 'moderate' | 'severe' | null;
+  /** Visible symptoms, in the farmer's language. */
+  symptoms?: string[];
+  /** Possible causes, in the farmer's language. */
+  causes?: string[];
+  /** Recommended treatment, from the knowledge base only — never model prose. */
+  treatment?: string | null;
+  /** Prevention measures, from the knowledge base only. */
+  prevention?: string[];
+  /** Anything else the model noticed that fits nowhere above. */
+  observations?: string[];
 };
 
 export interface AiProvider {

@@ -742,6 +742,38 @@ export const en = {
   'scan.assistant.thinking': 'Checking the approved knowledge…',
   'scan.assistant.fallback': 'The live assistant could not be reached. This is the offline guidance.',
 
+  // ── structured scan result (from the vision diagnose path) ──────────────
+  'scan.result.crop': 'Crop',
+  'scan.result.cropUnknown': 'Crop not identified',
+  'scan.result.disease': 'Problem',
+  'scan.result.category': 'Type',
+  'scan.result.category.disease': 'Disease',
+  'scan.result.category.pest': 'Pest',
+  'scan.result.category.nutrient': 'Nutrient deficiency',
+  'scan.result.category.other': 'Other',
+  'scan.result.confidence': '{percent}% sure',
+  'scan.result.severity': 'Severity',
+  'scan.result.severity.low': 'Mild',
+  'scan.result.severity.moderate': 'Moderate',
+  'scan.result.severity.severe': 'Severe',
+  'scan.result.symptoms': 'What is visible',
+  'scan.result.causes': 'Possible causes',
+  'scan.result.treatment': 'Treatment',
+  'scan.result.prevention': 'Prevention',
+  'scan.result.observations': 'More notes',
+  'scan.result.noTreatment':
+    'No treatment is recommended from this photo. Ask a verified expert before spraying anything.',
+  'scan.unclear.title': 'The photo is not clear enough',
+  'scan.unclear.body':
+    'The photo is blurry, too dark, or the leaf is not close enough to read. Take a new photo of one leaf, in daylight, filling the frame.',
+  'scan.unclear.retake': 'Take a new photo',
+  'scan.failed.title': 'The photo could not be read',
+  'scan.failed.body':
+    'The diagnosis service could not be reached just now. Your photo is still here — try again.',
+  'scan.failed.retry': 'Try again',
+  'scan.failed.tooLarge':
+    'The photo is too large to send. Take a new photo, or choose a smaller one from the gallery.',
+
   // ── identity-on-action (the account sheet) ───────────────────────────────
   /* The reason line differs per gate; the promise does not: the action is still
      waiting behind the sheet when sign-in finishes. */
@@ -2473,6 +2505,38 @@ const urBase = {
   'scan.micAria': 'آواز سے پوچھیں',
   'scan.assistant.thinking': 'منظور شدہ معلومات چیک ہو رہی ہیں…',
   'scan.assistant.fallback': 'لائیو معاون دستیاب نہیں، یہ آف لائن رہنمائی ہے۔',
+
+  // ── ساختہ اسکین نتیجہ ───────────────────────────────────────────────────
+  'scan.result.crop': 'فصل',
+  'scan.result.cropUnknown': 'فصل کی شناخت نہیں ہوئی',
+  'scan.result.disease': 'مسئلہ',
+  'scan.result.category': 'قسم',
+  'scan.result.category.disease': 'بیماری',
+  'scan.result.category.pest': 'کیڑا',
+  'scan.result.category.nutrient': 'غذائی کمی',
+  'scan.result.category.other': 'دیگر',
+  'scan.result.confidence': '{percent}٪ یقین',
+  'scan.result.severity': 'شدت',
+  'scan.result.severity.low': 'ہلکی',
+  'scan.result.severity.moderate': 'درمیانی',
+  'scan.result.severity.severe': 'شدید',
+  'scan.result.symptoms': 'جو نظر آ رہا ہے',
+  'scan.result.causes': 'ممکنہ وجوہات',
+  'scan.result.treatment': 'علاج',
+  'scan.result.prevention': 'احتیاط',
+  'scan.result.observations': 'مزید نوٹ',
+  'scan.result.noTreatment':
+    'اس تصویر سے کوئی علاج تجویز نہیں کیا جا سکتا۔ کچھ بھی سپرے کرنے سے پہلے تصدیق شدہ ماہر سے پوچھیں۔',
+  'scan.unclear.title': 'تصویر اتنی صاف نہیں',
+  'scan.unclear.body':
+    'تصویر دھندلی ہے، اندھیرا ہے، یا پتا اتنا قریب نہیں کہ پڑھا جا سکے۔ دن کی روشنی میں ایک پتے کی نئی تصویر لیں جو پورا فریم بھر دے۔',
+  'scan.unclear.retake': 'نئی تصویر لیں',
+  'scan.failed.title': 'تصویر پڑھی نہیں جا سکی',
+  'scan.failed.body':
+    'ابھی تشخیص کی سروس سے رابطہ نہیں ہو سکا۔ آپ کی تصویر محفوظ ہے — دوبارہ کوشش کریں۔',
+  'scan.failed.retry': 'دوبارہ کوشش کریں',
+  'scan.failed.tooLarge':
+    'تصویر بھیجنے کے لیے بہت بڑی ہے۔ نئی تصویر لیں یا گیلری سے چھوٹی تصویر چنیں۔',
 
   // ── اکاؤنٹ (کام کے وقت شناخت) ──────────────────────────────────────────────
   'session.title': 'اپنا اکاؤنٹ بنائیں',
