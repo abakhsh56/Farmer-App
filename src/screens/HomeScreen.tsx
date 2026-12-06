@@ -10,6 +10,15 @@ import {
 } from 'lucide-react';
 import { useEffect } from 'react';
 import { SectionLabel } from '@/components/SectionLabel';
+import { Button } from '@/components/ui/button';
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from '@/components/ui/sheet';
 import { CropCard, NotificationBell } from '@/components/insights/Insights';
 import { useCredit } from '@/credit/CreditProvider';
 import { shopsHoldingCredit } from '@/credit/store';
@@ -22,6 +31,7 @@ import {
   formatWeekdayDate,
 } from '@/i18n/format';
 import { useLocation } from '@/location/LocationProvider';
+import { SearchSettingsSheet } from '@/location/SearchSettingsSheet';
 import { initialsOf } from '@/lib/initials';
 import { useCommunity } from '@/community/CommunityProvider';
 import { ME, PLACES, type TopicId } from '@/data/community';
@@ -402,13 +412,17 @@ export function HomeScreen({
             farmer changes that area. It is labelled with both what it opens and
             what it currently holds, because a name alone would not say that.
           */}
+          <SearchSettingsSheet
+            radius={location.radiusKm}
+            onChangeRadius={location.setRadiusKm}
+            onOpenLocationSearch={onOpenLocationSearch}
+            trigger={
           <button
             type="button"
             aria-label={`${t('location.title')}: ${
               location.placeLabel ||
               (location.status === 'restoring' ? t('location.restoring') : t('location.none'))
             }`}
-            onClick={onOpenLocationSearch}
             className="mt-0.5 flex max-w-full items-center gap-1 text-label text-muted-foreground"
           >
             <MapPin className="size-3.5 shrink-0" aria-hidden />
@@ -422,6 +436,8 @@ export function HomeScreen({
               </span>
             ) : null}
           </button>
+            }
+          />
         </div>
 
         <NotificationBell />
@@ -557,13 +573,6 @@ export function HomeScreen({
                 <p className="text-lead leading-snug">{t(advisory.titleKey, advisory.values)}</p>
                 <p className="mt-0.5 text-body-sm leading-relaxed text-white/75">
                   {t(advisory.bodyKey, advisory.values)}
-                </p>
-                {/* Evidence, on every item: which source, and how old. */}
-                <p className="mt-1 text-caption text-white/60">
-                  {t('advisory.source', {
-                    source: advisory.source || t('source.weather'),
-                    age: formatRelativeTime(advisory.observedAt, now, t),
-                  })}
                 </p>
               </div>
             ))}
@@ -722,14 +731,50 @@ export function HomeScreen({
            * credit screen, so this card summarises what is owed rather than being a
            * place where new debt is started.
            */}
-          <button
-            type="button"
-            onClick={onChooseDealer}
-            className="mt-3 flex w-full items-center justify-between gap-2 text-start"
-          >
-            <span className="text-label text-brand">{t('credit.entry')}</span>
-            <ChevronRight className="size-4 shrink-0 text-brand rtl:rotate-180" aria-hidden />
-          </button>
+          {/*
+            The credit card opens as a sheet, not as a new page: the farmer has
+            just read what is owed here, and the next question — buy something,
+            or settle — belongs over the card they were reading rather than
+            somewhere else. "Buy a product" is the same dealer-selection flow the
+            credit screen starts, so nothing about it is a second version.
+          */}
+          <Sheet>
+            <SheetTrigger asChild>
+              <button
+                type="button"
+                className="mt-3 flex w-full items-center justify-between gap-2 text-start"
+              >
+                <span className="text-label text-brand">{t('credit.entry')}</span>
+                <ChevronRight className="size-4 shrink-0 text-brand rtl:rotate-180" aria-hidden />
+              </button>
+            </SheetTrigger>
+            <SheetContent side="bottom" className="mx-auto w-full max-w-[430px]">
+              <SheetHeader>
+                <SheetTitle>{t('credit.title')}</SheetTitle>
+              </SheetHeader>
+
+              <div className="flex flex-col gap-4 p-4 pt-0">
+                <div className="rounded-lg bg-muted p-4">
+                  <p className="font-serif text-figure lining-nums tabular-nums">
+                    {formatMoney(totalOutstanding, locale, t)}
+                  </p>
+                  <p className="mt-1 text-label text-muted-foreground">
+                    {creditShops > 0
+                      ? t('credit.home.shops', { count: creditShops })
+                      : t('credit.home.none')}
+                  </p>
+                </div>
+
+                <p className="text-body-sm text-muted-foreground">{t('credit.sheet.note')}</p>
+
+                <SheetClose asChild>
+                  <Button className="h-11 rounded-full" onClick={onChooseDealer}>
+                    {t('credit.sheet.buy')}
+                  </Button>
+                </SheetClose>
+              </div>
+            </SheetContent>
+          </Sheet>
         </section>
       ) : (
         /*
@@ -766,7 +811,14 @@ export function HomeScreen({
         </SectionLabel>
 
         {watchRows.length === 0 ? (
-          <p className="mt-2 text-body-sm text-muted-foreground">{t('home.watch.empty')}</p>
+          /* The same row the section uses when it has news, holding the empty
+             state: a bare line under a heading read as a loading fault. */
+          <div className="mt-2 flex items-start gap-3 rounded-lg border border-border bg-card p-3.5">
+            <span className="grid size-9 shrink-0 place-items-center rounded-full bg-muted">
+              <Sprout className="size-4 text-brand" aria-hidden />
+            </span>
+            <p className="text-body-sm text-muted-foreground">{t('home.watch.empty')}</p>
+          </div>
         ) : (
           /* One card with divided rows, not a stack of separate boxes: the rows
              are one feed, and four identical borders read as four unrelated

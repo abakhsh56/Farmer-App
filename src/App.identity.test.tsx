@@ -265,6 +265,8 @@ describe('the identity gate', () => {
        the gate is what turns the first message into an account. */
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }));
     await screen.findByRole('heading', { name: 'Shop' }, READY);
+    /* The shop opens on its shelf now; the counters are the second tab. */
+    await userEvent.click(screen.getByRole('tab', { name: 'Dealers' }));
     await userEvent.click(
       await screen.findByRole('button', { name: 'Chat with Ali Traders' }, READY),
     );

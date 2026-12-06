@@ -346,6 +346,220 @@ function bilingual(urdu: string, english: string): string {
   return `اردو: ${urdu}\n\nEnglish: ${english}`;
 }
 
+const WEATHER_Q = /weather|mausam|rain|barish|temperature|temp\b|garmi|sardi|humid|wind|موسم|بارش|درجہ|ہوا|گرمی|سردی/i;
+const PRICE_Q = /rate|bhao|price|qeemat|qimat|mandi|منڈی|بھاؤ|قیمت/i;
+/* “spray” is a technique, not a product: a question about when to spray must
+   still reach the agronomy answer and its weather caveat. */
+const PRODUCT_Q = /product|dawa|khad|urea|dap|fertiliz|pesticide|seed|beej|stock|دوا|کھاد|یوریا|بیج|پروڈکٹ/i;
+const SHOP_Q = /dealer|dukan|shop|nearby|qareeb|قریبی|دکان/i;
+const CREDIT_Q = /credit|udhaar|udhar|owe|bill|order|visit|ادھار|بل|آرڈر|وزٹ/i;
+const APP_Q = /\bapp\b|scan|camera|photo|cart|buy|purchase|chat|message|profile|notification|settings|ایپ|اسکین|کیمرہ|ٹوکری|خرید|گفتگو|پیغام/i;
+
+/**
+ * Answers read straight off the phone's own data.
+ *
+ * The development provider used to answer only from a short knowledge list, so
+ * "what is the weather like today?" fell through to the coverage rule and came
+ * back as "not in the knowledge base" — even though the screen had a live
+ * reading in its hand. These branches answer the questions this app can actually
+ * be held to: today's weather, the rates and listings near the farmer, their
+ * credit and visits, and how the product works. When a reading is missing the
+ * answer says so and points at where it lives; it never invents one.
+ */
+function appReply(question: string, context: AiContext): AiAnswer | null {
+  const data = context.appData;
+  /* The place line is a full postal address; the answer wants the town. */
+  const town = data?.place?.split(',')[0]?.trim() || null;
+  const place = town ?? context.district ?? 'آپ کے علاقے';
+  const placeEn = town ?? context.district ?? 'your area';
+
+  if (WEATHER_Q.test(question)) {
+    const reading = data?.weather;
+    if (reading && reading.tempC !== null) {
+      const bits = [
+        reading.condition,
+        reading.tempC !== null ? `${Math.round(reading.tempC)}°C` : null,
+        reading.humidityPct !== null ? `${Math.round(reading.humidityPct)}%` : null,
+        reading.windKph !== null ? `${Math.round(reading.windKph)} km/h` : null,
+      ].filter(Boolean);
+      return {
+        gate: 'agriculture',
+        confidence: 85,
+        text: bilingual(
+          `آج ${place} میں: ${bits.join('، ')}۔`,
+          `Today in ${placeEn}: ${bits.join(', ')}.`,
+        ),
+        citations: [{ kind: 'weather', label: reading.condition ?? 'Weather' }],
+        escalate: false,
+        caveats: context.weatherUsable === false ? ['The reading may be older than it looks.'] : [],
+        generation: 'model',
+      };
+    }
+    return {
+      gate: 'agriculture',
+      confidence: 45,
+      text: bilingual(
+        'اس وقت موسم کی تازہ ریڈنگ نہیں مل رہی۔ ہوم کارڈ پر آخری ریڈنگ موجود ہے؛ وہاں دیکھ کر بتائیں تو میں مشورہ دے سکتا ہوں۔',
+        'I cannot read the weather right now. The Home card holds the last reading; check it there and ask again.',
+      ),
+      citations: [],
+      escalate: false,
+      caveats: ['No live weather reading was available.'],
+      generation: 'model',
+    };
+  }
+
+  if (PRICE_Q.test(question)) {
+    const rates = data?.market ?? [];
+    if (rates.length > 0) {
+      const lines = rates.slice(0, 4).map((rate) =>
+        `${rate.name}: ${rate.min ?? '—'}–${rate.max ?? '—'} (${rate.market})`,
+      );
+      return {
+        gate: 'agriculture',
+        confidence: 80,
+        text: bilingual(
+          `آج کے بھاؤ:\n${lines.join('\n')}`,
+          `Today’s rates:\n${lines.join('\n')}`,
+        ),
+        citations: [{ kind: 'market', label: rates[0]?.market ?? 'Mandi' }],
+        escalate: false,
+        caveats: [],
+        generation: 'model',
+      };
+    }
+    return {
+      gate: 'agriculture',
+      confidence: 45,
+      text: bilingual(
+        'اس وقت اس علاقے کا کوئی تازہ منڈی بھاؤ نہیں ملا۔ ہوم پر منڈی بھاؤ کارڈ دیکھیں یا شاپ ٹیب سے قریبی دکان کا ریٹ پوچھیں۔',
+        'I have no live mandi rate for this area right now. Check the rates card on Home, or ask a nearby shop in the Shop tab.',
+      ),
+      citations: [],
+      escalate: false,
+      caveats: ['No live market reading was available.'],
+      generation: 'model',
+    };
+  }
+
+  if (SHOP_Q.test(question) || PRODUCT_Q.test(question)) {
+    const products = data?.products ?? [];
+    const dealers = data?.dealers ?? [];
+    if (PRODUCT_Q.test(question) && products.length > 0) {
+      const lines = products.slice(0, 4).map((product) => {
+        const price = product.price !== null ? `${product.currency ?? 'Rs'} ${product.price}` : 'price on asking';
+        const where = product.distanceKm !== null ? `${product.shop} · ${product.distanceKm.toFixed(1)} km` : product.shop;
+        return `${product.name}${product.packSize ? ` (${product.packSize})` : ''} — ${price} — ${where}`;
+      });
+      return {
+        gate: 'agriculture',
+        confidence: 82,
+        text: bilingual(
+          `قریبی دکانوں پر یہ ملا:\n${lines.join('\n')}`,
+          `Found nearby:\n${lines.join('\n')}`,
+        ),
+        citations: [{ kind: 'crop_fact', label: products[0]?.shop ?? 'Shop listing' }],
+        escalate: false,
+        caveats: [],
+        generation: 'model',
+      };
+    }
+    if (dealers.length > 0) {
+      const lines = dealers.slice(0, 4).map((dealer) => {
+        const km = dealer.distanceKm !== null ? `${dealer.distanceKm.toFixed(1)} km` : 'distance unknown';
+        const open = dealer.openNow === true ? 'open now' : dealer.openNow === false ? 'closed' : 'hours unknown';
+        return `${dealer.name} — ${km} — ${open}`;
+      });
+      return {
+        gate: 'agriculture',
+        confidence: 80,
+        text: bilingual(
+          `آپ کے قریب یہ دکانیں ہیں:\n${lines.join('\n')}`,
+          `Shops near you:\n${lines.join('\n')}`,
+        ),
+        citations: [],
+        escalate: false,
+        caveats: [],
+        generation: 'model',
+      };
+    }
+    return {
+      gate: 'agriculture',
+      confidence: 45,
+      text: bilingual(
+        'اس وقت قریب کی کوئی دکان یا لسٹنگ نہیں ملی۔ شاپ ٹیب کھولیں، اوپر دائیں طرف کی ٹوکری اور تلاش سے قریبی دکانیں اور اسٹاک دیکھیں۔',
+        'No nearby shop or listing came back just now. Open the Shop tab — the search box and the cart show what the shops around you have listed.',
+      ),
+      citations: [],
+      escalate: false,
+      caveats: ['No nearby listing was available.'],
+      generation: 'model',
+    };
+  }
+
+  if (CREDIT_Q.test(question)) {
+    const credit = data?.credit ?? [];
+    const visits = data?.visits ?? [];
+    const lines = credit.slice(0, 4).map((entry) => {
+      const amount = entry.outstanding ?? entry.amount;
+      return `${entry.shop} — ${entry.status}${amount !== null ? ` — Rs. ${amount}` : ''}${entry.due ? ` — due ${entry.due}` : ''}`;
+    });
+    if (lines.length > 0) {
+      return {
+        gate: 'agriculture',
+        confidence: 80,
+        text: bilingual(
+          [
+            lines.length > 0 ? `آپ کی دکانوں کے حساب:\n${lines.join('\n')}` : null,
+            visits.length > 0 ? `وزٹ کی درخواستیں: ${visits.length}` : null,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          [
+            lines.length > 0 ? `Your shop accounts:\n${lines.join('\n')}` : null,
+            visits.length > 0 ? `Field-visit requests: ${visits.length}` : null,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        ),
+        citations: [],
+        escalate: false,
+        caveats: [],
+        generation: 'model',
+      };
+    }
+    return {
+      gate: 'agriculture',
+      confidence: 45,
+      text: bilingual(
+        'اس اکاؤنٹ پر کوئی ادھار یا آرڈر نہیں ملا۔ کسی دکان سے خریدنے کے لیے شاپ ٹیب کھولیں، پروڈکٹ چنیں اور ٹوکری سے "ادھار مانگیں" دبائیں۔',
+        'No credit or order is on this account yet. To buy from a shop, open the Shop tab, add a product to the cart and choose “Ask for credit”.',
+      ),
+      citations: [],
+      escalate: false,
+      caveats: ['No credit record was available.'],
+      generation: 'model',
+    };
+  }
+
+  if (APP_Q.test(question)) {
+    return {
+      gate: 'agriculture',
+      confidence: 78,
+      text: bilingual(
+        'اس ایپ میں: ہوم پر موسم، منڈی بھاؤ اور مشورے ہیں؛ شاپ ٹیب پر پروڈکٹس اور دکانیں — پروڈکٹ پر پلس دبا کر ٹوکری میں ڈالیں، پھر ٹوکری سے پوری ادائیگی یا ادھار کی درخواست بھیجیں؛ چیٹ میں دکان سے بات کریں؛ اور کیمرے سے پتے کی تصویر لے کر جانچ کریں۔',
+        'In this app: Home carries the weather, mandi rates and advice; the Shop tab lists products and shops — tap + on a product to put it in the cart, then send a full-payment or credit request from the cart; Chat messages a shop; and the camera checks a leaf photo.',
+      ),
+      citations: [],
+      escalate: false,
+      caveats: [],
+      generation: 'model',
+    };
+  }
+
+  return null;
+}
+
 /**
  * Small talk and identity, answered rather than refused.
  *
@@ -499,6 +713,9 @@ export class DevelopmentAiProvider implements AiProvider {
         caveats: ['No area-level advisory data is available in this build.'],
       };
     }
+
+    const grounded = appReply(question, context);
+    if (grounded) return grounded;
 
     const verdict = domainGate(question);
     if (verdict !== 'agriculture') {

@@ -146,7 +146,7 @@ export function ScanScreen({
             type="button"
             aria-label={t('common.back')}
             onClick={onBack}
-            className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full"
+            className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
           >
             <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
           </button>
@@ -192,7 +192,7 @@ export function ScanScreen({
             type="button"
             aria-label={t('common.back')}
             onClick={back}
-            className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full"
+            className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
           >
             <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
           </button>
@@ -248,7 +248,7 @@ export function ScanScreen({
             type="button"
             aria-label={t('common.back')}
             onClick={back}
-            className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full"
+            className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
           >
             <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
           </button>
@@ -297,7 +297,7 @@ export function ScanScreen({
           type="button"
           aria-label={t('common.back')}
           onClick={back}
-          className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full"
+          className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
         >
           <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
         </button>

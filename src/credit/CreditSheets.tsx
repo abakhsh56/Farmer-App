@@ -125,7 +125,7 @@ export function CreditCenter({
               type="button"
               aria-label={t('common.back')}
               onClick={() => setView({ kind: 'summary' })}
-              className="-ms-2 grid size-8 shrink-0 place-items-center rounded-full"
+              className="-ms-2 grid size-8 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
             >
               <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
             </button>

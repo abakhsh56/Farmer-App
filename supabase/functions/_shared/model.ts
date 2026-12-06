@@ -96,9 +96,21 @@ function modelChain(): string[] {
 
 export type ProviderName = 'openai' | 'gemini';
 
+/**
+ * One piece of a user turn: words, or a picture.
+ *
+ * A diagnosis asks the model about a photograph, so a message cannot be a string
+ * only. The shape is OpenAI's, because that is the shape the gateway builds; the
+ * Gemini path translates it below rather than making every caller know which
+ * vendor is configured.
+ */
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: string | ChatContentPart[];
 };
 
 export type ModelReply = {
@@ -346,6 +358,36 @@ async function callOpenAi(
 /* -------------------------------------------------------------------------- */
 
 /**
+ * A turn's parts, as Gemini wants them.
+ *
+ * A data URL becomes `inline_data` with its mime type and bare base64. This is
+ * the translation that was missing: the diagnosis path has always sent its photo
+ * as an OpenAI `image_url` part, and this function used to flatten every part to
+ * `{ text }`, so the model received an object where it expected words, answered
+ * 400, and the farmer was told image diagnosis was unavailable. Text stays text.
+ */
+function geminiParts(content: string | ChatContentPart[]): Array<Record<string, unknown>> {
+  if (typeof content === 'string') return [{ text: content }];
+
+  const parts: Array<Record<string, unknown>> = [];
+  for (const part of content) {
+    if (part.type === 'text') {
+      if (part.text.length > 0) parts.push({ text: part.text });
+      continue;
+    }
+
+    const url = part.image_url?.url ?? '';
+    const inline = /^data:([^;,]+);base64,(.+)$/s.exec(url);
+    if (inline?.[1] && inline[2]) {
+      parts.push({ inline_data: { mime_type: inline[1], data: inline[2] } });
+    } else if (/^https?:\/\//i.test(url)) {
+      parts.push({ file_data: { file_uri: url, mime_type: 'image/jpeg' } });
+    }
+  }
+  return parts;
+}
+
+/**
  * Gemini's request shape differs from OpenAI's in three ways that matter:
  * the system prompt is its own field, the assistant role is called `model`, and
  * a JSON reply is asked for through `responseMimeType` rather than
@@ -367,14 +409,14 @@ async function callGemini(
 
   const systemText = messages
     .filter((m) => m.role === 'system')
-    .map((m) => m.content)
+    .map((m) => (typeof m.content === 'string' ? m.content : m.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n')))
     .join('\n\n');
 
   const contents = messages
     .filter((m) => m.role !== 'system')
     .map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
+      parts: geminiParts(m.content),
     }));
 
   const response = await fetch(
@@ -503,12 +545,24 @@ export async function complete(
   let last: CallFailure | null = null;
   let attempts = 0;
 
-  for (const model of models) {
+  for (const [index, model] of models.entries()) {
     if (last && !switchable(last)) break;
     let modelAttempts = 0;
+    /*
+     * A model that hangs must not spend the whole request.
+     *
+     * Gemini 3.8 answers text and then sits on a request carrying a picture until
+     * the attempt timeout fires — twice — which used the entire 25s budget on the
+     * first model and returned "unavailable" while the fallbacks never ran. The
+     * remaining budget is shared between the models that are left, so a dead or
+     * hanging model costs its share and the next one still gets a turn.
+     */
+    const modelsLeft = Math.max(1, models.length - index);
+    const modelDeadline =
+      Date.now() + Math.max(2_500, Math.floor((deadline - Date.now()) / modelsLeft));
 
     while (modelAttempts < maxAttempts) {
-      const remaining = deadline - Date.now();
+      const remaining = Math.min(modelDeadline, deadline) - Date.now();
       if (remaining <= 0) break;
 
       modelAttempts += 1;
@@ -576,7 +630,17 @@ export async function complete(
 function switchable(failure: CallFailure): boolean {
   if (failure.reason === 'rate_limited') return true;
   if (failure.timedOut) return true;
-  if (failure.reason !== 'unreachable' || failure.status === undefined) return false;
+  if (failure.reason !== 'unreachable') return false;
+  /*
+   * No status at all means the request never reached the vendor: a refused
+   * connection, a DNS failure, a model name the endpoint drops. That is a fact
+   * about this model's URL, not about the vendor, so the next model in the chain
+   * is worth one attempt — retrying the same dead name three times spends the
+   * whole request budget on it. This is what turned a primary model that could
+   * not be reached into "image diagnosis is unavailable" while the fallbacks were
+   * answering normally on the same key.
+   */
+  if (failure.status === undefined) return true;
   return failure.status === 404 || failure.status === 429 || failure.status === 503;
 }
 

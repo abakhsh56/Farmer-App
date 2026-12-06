@@ -16,6 +16,14 @@ import { useAiCredits } from '@/aiagent/AiCreditsProvider';
 import { diagnosePhoto, respond, type AgentDeps, type AgentReply } from '@/aiagent/agent';
 import { useCredit } from '@/credit/CreditProvider';
 import { append, createState, hydrate, serialise, turnId, type AssistantState } from '@/assistant/store';
+import {
+  answerOf,
+  detectKind,
+  draftFromText,
+  fillSlot,
+  isReady,
+  type RequestDraft,
+} from '@/assistant/requestFlow';
 import { AnswerSources } from '@/components/AnswerSources';
 import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { SectionLabel } from '@/components/SectionLabel';
@@ -27,7 +35,7 @@ import { useVisits } from '@/visits/VisitProvider';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { LOCALE_REGISTRY, type Locale } from '@/i18n/locales';
-import { formatMoney, formatNumber, formatRelativeTime, intlLocale } from '@/i18n/format';
+import { formatMoney, formatNumber, intlLocale } from '@/i18n/format';
 import { useLocation } from '@/location/LocationProvider';
 import type { Verdict } from '@/scan/analyze';
 import { useServices } from '@/services/registry';
@@ -391,6 +399,123 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
    * A refusal is answered with the reason and the time the allowance returns, not
    * with a spinner for work that was never going to happen.
    */
+  /*
+   * A request that is being collected, read back or waiting on a yes.
+   *
+   * It is live state, not a stored turn: what is stored is the sentence the
+   * assistant said, and a confirmation card replayed after a reload would ask the
+   * farmer to confirm a request he already sent or already dropped.
+   */
+  const [requestDraft, setRequestDraft] = useState<RequestDraft | null>(null);
+  const sendingRequest = useRef(false);
+
+  const readBack = (draft: RequestDraft): string =>
+    draft.kind === 'credit'
+      ? t('agent.request.readCredit', {
+          amount: formatMoney(draft.amount ?? 0, locale, t),
+          note: draft.note,
+        })
+      : t('agent.request.readVisit', {
+          purpose: draft.purpose,
+          when: draft.window ? t('agent.request.when', { when: draft.window }) : '',
+        });
+
+  const say = (text: string, kind: 'answer' | 'failed' = 'answer') => {
+    push({ id: turnId(), at: Date.now(), role: 'assistant' as const, text, kind });
+  };
+
+  /**
+   * The one call, made once.
+   *
+   * There is no idempotency key on either request, so a second call is a second
+   * card in the shop's queue. The guard is the ref, not the button: two taps in
+   * the same frame both pass a state check.
+   */
+  const sendRequest = async (draft: RequestDraft) => {
+    if (sendingRequest.current) return;
+    sendingRequest.current = true;
+    setThinking(true);
+    try {
+      const ok =
+        draft.kind === 'credit'
+          ? await shopApi.askCredit(draft.amount ?? 0, draft.note.trim() || null)
+          : await shopApi.askVisit(draft.purpose.trim() || null, draft.window);
+      say(
+        t(
+          ok
+            ? draft.kind === 'credit'
+              ? 'agent.request.sentCredit'
+              : 'agent.request.sentVisit'
+            : 'agent.request.failed',
+        ),
+        ok ? 'answer' : 'failed',
+      );
+      setRequestDraft(null);
+    } finally {
+      sendingRequest.current = false;
+      setThinking(false);
+    }
+  };
+
+  const cancelRequest = () => {
+    setRequestDraft(null);
+    say(t('agent.request.cancelled'));
+  };
+
+  /**
+   * Collect, read back, and stop.
+   *
+   * Returns true when the sentence was a request (or an answer to one), so the
+   * screen does not also send it to the model: an order is not a question, and a
+   * model asked to answer it would either chat about it or send a second card.
+   */
+  const handleRequest = (question: string): boolean => {
+    const answer = answerOf(question);
+
+    if (requestDraft?.awaiting) {
+      const filled = fillSlot(requestDraft, question);
+      if (!isReady(filled)) {
+        say(t(filled.awaiting === 'amount' ? 'agent.request.askAmount' : 'agent.request.askPurpose'));
+        setRequestDraft(filled);
+        return true;
+      }
+      say(readBack(filled));
+      setRequestDraft({ ...filled, awaiting: null });
+      return true;
+    }
+
+    if (requestDraft) {
+      if (answer === 'no') {
+        cancelRequest();
+        return true;
+      }
+      if (answer === 'yes') {
+        void sendRequest(requestDraft);
+        return true;
+      }
+    }
+
+    const kind = detectKind(question);
+    if (!kind) return false;
+
+    /* A request is sent with the shop's own token, so there has to be one. */
+    if (!shopApi.credential) {
+      say(t('agent.request.needShop'), 'failed');
+      return true;
+    }
+
+    const draft = draftFromText(question, kind);
+    if (!isReady(draft)) {
+      say(t(draft.awaiting === 'amount' ? 'agent.request.askAmount' : 'agent.request.askPurpose'));
+      setRequestDraft(draft);
+      return true;
+    }
+
+    say(readBack(draft));
+    setRequestDraft({ ...draft, awaiting: null });
+    return true;
+  };
+
   const ask = async (text: string) => {
     const question = text.trim();
     if (thinking || question.length === 0) return;
@@ -403,6 +528,12 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
     push(asked);
     setInput('');
     setThinking(true);
+
+    /* An order or a visit is not a question for the model; it has its own flow. */
+    if (handleRequest(question)) {
+      setThinking(false);
+      return;
+    }
 
     const reply = await respond(question, deps());
 
@@ -572,7 +703,7 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
           type="button"
           onClick={onBack}
           aria-label={t('common.back')}
-          className="-ms-1 grid size-9 shrink-0 place-items-center rounded-full text-foreground"
+          className="-ms-1 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 text-foreground backdrop-blur"
         >
           <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
         </button>
@@ -732,6 +863,37 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
             />
           ),
         )}
+
+        {/* The read-back, as a card with the two answers: the sentence above it is
+            the same request in words, and this is where the farmer acts on it. */}
+        {requestDraft && !requestDraft.awaiting ? (
+          <div className="ms-11 rounded-lg border border-border bg-card p-3">
+            <p className="text-caption font-medium text-muted-foreground">
+              {t('agent.request.title')}
+            </p>
+            <p className="mt-1 text-body-sm leading-relaxed">
+              {requestDraft.kind === 'credit'
+                ? formatMoney(requestDraft.amount ?? 0, locale, t)
+                : requestDraft.purpose}
+            </p>
+            {requestDraft.kind === 'credit' && requestDraft.note ? (
+              <p className="mt-0.5 line-clamp-2 text-caption text-muted-foreground">
+                {requestDraft.note}
+              </p>
+            ) : null}
+            {requestDraft.kind === 'visit' && requestDraft.window ? (
+              <p className="mt-0.5 text-caption text-muted-foreground">{requestDraft.window}</p>
+            ) : null}
+            <div className="mt-2.5 flex gap-2">
+              <Button className="h-9 flex-1 rounded-full" onClick={() => void sendRequest(requestDraft)}>
+                {t('agent.request.confirm')}
+              </Button>
+              <Button variant="outline" className="h-9 flex-1 rounded-full" onClick={cancelRequest}>
+                {t('agent.request.cancel')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
 
         {thinking ? (
           <div className="flex animate-fade gap-2">
@@ -915,10 +1077,6 @@ function summarise(
       reading.data.windKph === null
         ? null
         : t('agent.value.wind', { value: formatNumber(reading.data.windKph, locale) }),
-      t('agent.source', {
-        source: reading.sourceLabel,
-        age: formatRelativeTime(reading.observedAt, Date.now(), t),
-      }),
     ].filter(Boolean);
 
     return { text, detail: numbers.join(' · '), kind: 'weather' };
@@ -1173,11 +1331,6 @@ function LiveReply({ outcome }: { outcome: Live }) {
             ))}
           </dl>
         )}
-        <Source
-          label={reading.sourceLabel}
-          age={formatRelativeTime(reading.observedAt, Date.now(), t)}
-          stale={reading.freshness !== 'fresh'}
-        />
       </>
     );
   }
@@ -1222,11 +1375,6 @@ function LiveReply({ outcome }: { outcome: Live }) {
             })}
           </ul>
         ) : null}
-        <Source
-          label={reply.source}
-          age={formatRelativeTime(reply.observedAt, Date.now(), t)}
-          stale={reply.failed}
-        />
       </>
     );
   }
@@ -1266,7 +1414,6 @@ function LiveReply({ outcome }: { outcome: Live }) {
             );
           })}
         </ul>
-        <Source label={reply.source} age={formatRelativeTime(reply.observedAt, Date.now(), t)} />
       </>
     );
   }
@@ -1396,17 +1543,3 @@ function ExpertCta() {
   );
 }
 
-/** Where a reading came from, and how old it is. */
-function Source({ label, age, stale }: { label: string; age: string; stale?: boolean }) {
-  const { t } = useLocale();
-  return (
-    <p
-      className={`mt-2 flex items-center gap-1.5 text-caption ${
-        stale ? 'text-amber-700 dark:text-amber-100' : 'text-muted-foreground'
-      }`}
-    >
-      {stale ? <TriangleAlert className="size-3 shrink-0" aria-hidden /> : null}
-      {t('agent.source', { source: label, age })}
-    </p>
-  );
-}

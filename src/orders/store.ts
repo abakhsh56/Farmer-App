@@ -400,8 +400,14 @@ function isLate(order: Order, now: number): boolean {
  * convention the rest of this market uses, and every input is shown beside it.
  */
 export function creditScore(data: OrdersData, now: number): CreditScore {
+  /*
+   * A score exists only after a dealer has taken a request on. Until then there
+   * is nothing to score: a sent request is the farmer's own act, and a rejection
+   * never raised the number in the first place. Counting the accepted-and-
+   * completed orders is therefore the whole gate.
+   */
   const answered = data.orders.filter(
-    (order) => order.status === 'accepted' || order.status === 'completed' || order.status === 'rejected',
+    (order) => order.status === 'accepted' || order.status === 'completed',
   );
   const completedOrders = data.orders.filter((order) => order.status === 'completed');
   const rejected = data.orders.filter((order) => order.status === 'rejected').length;

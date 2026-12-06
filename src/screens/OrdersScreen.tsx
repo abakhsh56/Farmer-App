@@ -2,7 +2,6 @@ import {
   CalendarClock,
   CheckCircle2,
   ChevronLeft,
-  ChevronRight,
   CircleAlert,
   Clock,
   Package,
@@ -10,7 +9,6 @@ import {
   ReceiptText,
   RotateCcw,
   Trash2,
-  TrendingUp,
   Wallet,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -27,7 +25,7 @@ import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
 import { formatDay, formatMoney } from '@/i18n/format';
 import { useOrders } from '@/orders/OrdersProvider';
-import type { CreditScore, Order, OrderStatus } from '@/orders/store';
+import type { Order, OrderStatus } from '@/orders/store';
 import { lineTotal, outstandingOf, paidOf } from '@/orders/store';
 
 /**
@@ -65,14 +63,6 @@ const STATUS_TONE: Record<OrderStatus, string> = {
   completed: 'bg-brand-soft text-brand',
 };
 
-const BAND_KEY: Record<CreditScore['band'], MessageKey> = {
-  building: 'orders.score.building',
-  fair: 'orders.score.fair',
-  good: 'orders.score.good',
-  veryGood: 'orders.score.veryGood',
-  excellent: 'orders.score.excellent',
-};
-
 function inTab(order: Order, tab: Tab): boolean {
   if (tab === 'pending') return order.status === 'requested';
   if (tab === 'progress') return order.status === 'accepted' || order.status === 'countered';
@@ -82,12 +72,10 @@ function inTab(order: Order, tab: Tab): boolean {
 
 export function OrdersScreen({
   onBack,
-  onOpenScore,
   onBuyAgain,
   onEdit,
 }: {
   onBack: () => void;
-  onOpenScore: () => void;
   onBuyAgain: (order: Order) => void;
   onEdit: (order: Order) => void;
 }) {
@@ -116,32 +104,12 @@ export function OrdersScreen({
           type="button"
           aria-label={t('common.back')}
           onClick={onBack}
-          className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full"
+          className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
         >
           <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
         </button>
         <h1 className="min-w-0 flex-1 truncate text-title">{t('orders.title')}</h1>
       </header>
-
-      <button
-        type="button"
-        onClick={onOpenScore}
-        className="mx-4 mt-3 flex items-center gap-3 rounded-lg bg-surface-inverted p-3.5 text-start text-cream-50"
-      >
-        <span className="grid size-10 shrink-0 place-items-center rounded-full bg-white/10">
-          <TrendingUp className="size-5 text-brand" aria-hidden />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-caption text-cream-50/70">{t('orders.score.title')}</span>
-          <span className="mt-0.5 flex items-baseline gap-2">
-            <span className="text-heading tabular-nums">
-              {orders.score.value === null ? '—' : orders.score.value}
-            </span>
-            <span className="text-caption text-cream-50/70">{t(BAND_KEY[orders.score.band])}</span>
-          </span>
-        </span>
-        <ChevronRight className="size-4 shrink-0 text-cream-50/60 rtl:rotate-180" aria-hidden />
-      </button>
 
       <div
         role="tablist"

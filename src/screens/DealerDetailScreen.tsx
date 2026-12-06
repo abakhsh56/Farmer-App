@@ -1,14 +1,18 @@
 import {
+  CalendarDays,
   ChevronLeft,
   Clock,
   MapPin,
   MessageCircle,
   Package,
   Phone,
+  Plus,
   ShieldCheck,
   TriangleAlert,
 } from 'lucide-react';
 import { useState } from 'react';
+import { useCart } from '@/cart/CartProvider';
+import { flyToCart } from '@/cart/fly';
 import { useImageViewer } from '@/components/ImageViewer';
 import { toast } from 'sonner';
 import { SectionLabel } from '@/components/SectionLabel';
@@ -21,9 +25,9 @@ import { formatDay, formatMoney, formatNumber, formatRelativeTime } from '@/i18n
 import { initialsOf } from '@/lib/initials';
 import { useLocation } from '@/location/LocationProvider';
 import { useDealer, useDealerProducts } from '@/services/hooks';
-import { useSession } from '@/session/SessionProvider';
 import { useVisits } from '@/visits/VisitProvider';
 import { ShopQrCard } from '@/shop/ShopQrCard';
+import { ShopRequestSheet } from '@/shop/ShopRequestSheet';
 import { useShopApi } from '@/shop/ShopApiProvider';
 import { distanceKmBetween } from '@/shop/geo';
 import type { ShopSummary } from '@/shop/api/types';
@@ -42,8 +46,6 @@ type Props = {
   onBack: () => void;
   onOpenChat: (dealerId: string) => void;
   onOpenProduct: (target: { canonicalProductId: string; dealerId: string }) => void;
-  /** Opens the shop's shelf for a purchase request. */
-  onBuyProduct: (target: { dealerId: string; shopName: string; productId?: string | null }) => void;
 };
 
 /**
@@ -73,7 +75,12 @@ type Props = {
  *  · A listing whose projection is stale says so once, at the top of the list,
  *    rather than dressing every row as if it were this morning's count.
  */
-export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct, onBuyProduct }: Props) {
+export function DealerDetailScreen({
+  dealerId,
+  onBack,
+  onOpenChat,
+  onOpenProduct,
+}: Props) {
   const { t, locale } = useLocale();
   const location = useLocation();
   const openImage = useImageViewer().open;
@@ -82,8 +89,9 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
   const dealer = useDealer(dealerId, location.dealerOrigin ?? location.activePoint);
   const products = useDealerProducts(dealerId);
   const visits = useVisits();
-  const { requestIdentity } = useSession();
   const [tab, setTab] = useState<'products' | 'about'>('products');
+  const [visitOpen, setVisitOpen] = useState(false);
+  const cart = useCart();
   /*
    * When this page is the shop the farmer is actually connected to, a visit ask is
    * a row in that shop's own backend, not a request in this phone's local book.
@@ -104,7 +112,7 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
         type="button"
         aria-label={t('common.back')}
         onClick={onBack}
-        className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full"
+        className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
       >
         <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
       </button>
@@ -184,9 +192,20 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
   const name = nameKey ? t(nameKey) : entry.name;
   const verified = entry.verifiedAt !== null;
   const hour = closingHour(entry.id);
-  /* The directory's projection has no number in it, so the shop platform's own
-     record fills the line when this page was reached from a conversation. */
-  const phone = entry.phone ?? connectedShop?.phone ?? null;
+  /*
+   * One number, and it is the shop's own.
+   *
+   * The call icon is on every shop and every branch, so the number has to come
+   * from the most authoritative record there is: the shop platform's number for
+   * this shop, then the directory's, then the account's — which is the main shop's
+   * own line, so a branch with no number of its own still rings the counter.
+   */
+  const phone =
+    (shop.me?.shopId === entry.id ? shop.me.shopPhone : null) ??
+    entry.phone ??
+    connectedShop?.phone ??
+    shop.me?.shopPhone ??
+    null;
 
   /* The cover is the shop's own picture; a marketplace branch has none of its own,
      so the first photo of what it sells stands in — and with neither, the page is
@@ -215,105 +234,45 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
   const visit = visits.forDealer(entry.id);
   const canAsk = visit === undefined || visit.status === 'rejected';
 
-  const connectedToShop = shop.configured && shop.credential?.shopId === entry.id;
-
-  const askForVisit = () =>
-    requestIdentity(() => {
-      if (connectedToShop) {
-        void shop.askVisit(null, null).then((ok) => {
-          if (ok) toast.success(t('shop.request.sent'));
-          else toast.error(t('shop.failed'));
-        });
-        return;
-      }
-
-      const result = visits.requestVisit(entry.id);
-      if (!result.ok) toast.error(t(result.error));
-      else toast.success(t('visit.request.sent'));
-    }, 'session.why.visit');
-
   /*
-   * The visit request sits above the tabs.
+   * The visit ask, quietly.
    *
-   * It used to live inside About, so the one action a farmer may have come for
-   * was hidden behind a tab he had no reason to open. A field visit is a request
-   * to this shop, like a message, so it is offered where the shop’s actions are —
-   * and its state stays visible whatever half of the page is showing.
+   * It is a request a farmer may want, not the reason the page exists, so it is
+   * one line under the shop's numbers — the sentence, and the word to ask, at the
+   * weight of a link rather than a button. The sheet behind it is the same sheet a
+   * conversation opens, with this shop's own name on it.
    */
   const visitCard = (
-        <div className="rounded-lg border border-border bg-card p-3.5">
-          <p className="text-body font-medium">{t('dealer.profile.visit')}</p>
-          <p className="mt-1 text-body-sm text-muted-foreground">
-            {t('dealer.profile.visitNote')}
-          </p>
-
-          {visit ? (
-            <div className="mt-2.5">
-              <p className="flex items-center gap-2 text-label">
-                {visit.status === 'pending' ? (
-                  <span className="rounded-full bg-amber-50 px-2.5 py-1 font-medium text-amber-700 dark:bg-amber-500/20 dark:text-amber-100">
-                    {t('visit.status.pending')}
-                  </span>
-                ) : visit.status === 'accepted' ? (
-                  <span className="rounded-full bg-brand-soft px-2.5 py-1 font-medium text-brand">
-                    {t('visit.status.accepted')}
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-muted px-2.5 py-1 font-medium text-muted-foreground">
-                    {t('visit.status.rejected')}
-                  </span>
-                )}
-              </p>
-              {visit.status === 'accepted' ? (
-                <p className="mt-1.5 text-body-sm text-muted-foreground">
-                  {t('visit.accepted.body')}
-                </p>
-              ) : null}
-              {visit.status === 'rejected' ? (
-                <p className="mt-1.5 text-body-sm text-muted-foreground">
-                  {t('visit.rejected.body')}
-                </p>
-              ) : null}
-              {canAsk ? (
-                <Button
-                  variant="outline"
-                  className="mt-2.5 h-11 w-full rounded-full"
-                  onClick={askForVisit}
-                >
-                  {t('dealer.profile.visit')}
-                </Button>
-              ) : null}
-            </div>
-          ) : (
-            <Button className="mt-2.5 h-11 w-full rounded-full" onClick={askForVisit}>
-              {t('dealer.profile.visit')}
-            </Button>
-          )}
-
-          {visit?.status === 'pending' ? (
-            <div className="mt-3 rounded-md border border-dashed border-ink-300 p-2.5">
-              <p className="text-caption text-muted-foreground">{t('visit.demo.title')}</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-9 rounded-full"
-                  onClick={() => visits.simulate.decide(visit.id, 'accepted')}
-                >
-                  <span className="text-body-sm">{t('visit.demo.accept')}</span>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-9 rounded-full"
-                  onClick={() => visits.simulate.decide(visit.id, 'rejected')}
-                >
-                  <span className="text-body-sm">{t('visit.demo.reject')}</span>
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </div>
+    <div className="rounded-lg bg-muted px-3.5 py-3">
+      <div className="flex items-center gap-2.5">
+        <CalendarDays className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <p className="min-w-0 flex-1 text-body-sm text-muted-foreground">
+          {t('dealer.profile.visitAsk')}
+        </p>
+        {canAsk ? (
+          <button
+            type="button"
+            onClick={() => setVisitOpen(true)}
+            className="shrink-0 text-label font-medium text-brand"
+          >
+            {t('dealer.profile.visitShort')}
+          </button>
+        ) : null}
+      </div>
+      {visit ? (
+        <p
+          className={`mt-1.5 text-caption ${
+            visit.status === 'accepted' ? 'text-brand' : 'text-muted-foreground'
+          }`}
+        >
+          {visit.status === 'pending'
+            ? t('visit.status.pending')
+            : visit.status === 'accepted'
+              ? t('visit.accepted.body')
+              : t('visit.rejected.body')}
+        </p>
+      ) : null}
+    </div>
   );
 
   return (
@@ -343,23 +302,47 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
             aria-label={t('common.back')}
             onClick={onBack}
             className={`absolute start-3 top-3 grid size-10 place-items-center rounded-full shadow-sm backdrop-blur ${
-              cover ? 'bg-ink-950/45 text-cream-50' : 'bg-background/90 text-foreground'
+              cover ? 'bg-ink-950/45 text-cream-50' : 'bg-background/80 text-foreground'
             }`}
           >
             <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
           </button>
 
-          {phone ? (
-            <a
-              href={`tel:${phone.replace(/\s/g, '')}`}
-              aria-label={t('dealer.page.call')}
-              className={`absolute end-3 top-3 grid size-10 place-items-center rounded-full shadow-sm backdrop-blur ${
-                cover ? 'bg-ink-950/45 text-cream-50' : 'bg-background/90 text-foreground'
+          {/* Message, call, visit — the three things this shop's page can do,
+              in the same glass as the back chevron, over its cover. */}
+          <div className="absolute end-3 top-3 flex items-center gap-2">
+            <button
+              type="button"
+              aria-label={t('dealer.page.message')}
+              onClick={() => onOpenChat(entry.id)}
+              className={`grid size-10 place-items-center rounded-full shadow-sm backdrop-blur ${
+                cover ? 'bg-ink-950/45 text-cream-50' : 'bg-background/80 text-foreground'
               }`}
             >
-              <Phone className="size-5" aria-hidden />
-            </a>
-          ) : null}
+              <MessageCircle className="size-5" aria-hidden />
+            </button>
+            {phone ? (
+              <a
+                href={`tel:${phone.replace(/\s/g, '')}`}
+                aria-label={t('dealer.page.call')}
+                className={`grid size-10 place-items-center rounded-full shadow-sm backdrop-blur ${
+                  cover ? 'bg-ink-950/45 text-cream-50' : 'bg-background/80 text-foreground'
+                }`}
+              >
+                <Phone className="size-5" aria-hidden />
+              </a>
+            ) : null}
+            <button
+              type="button"
+              aria-label={t('product.detail.requestVisit')}
+              onClick={() => setVisitOpen(true)}
+              className={`grid size-10 place-items-center rounded-full shadow-sm backdrop-blur ${
+                cover ? 'bg-ink-950/45 text-cream-50' : 'bg-background/80 text-foreground'
+              }`}
+            >
+              <CalendarDays className="size-5" aria-hidden />
+            </button>
+          </div>
         </div>
 
         <div className="relative -mt-9 px-4">
@@ -382,17 +365,29 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
               {/* The name keeps the width it needs and may run to two lines; the
                   badge never wraps under it. The address used to share this line
                   and collided with the badge, so it now has its own row below. */}
-              <div className="flex items-center gap-1.5">
-                <h2 className="line-clamp-2 min-w-0 flex-1 text-title leading-tight">
-                  {name}
-                </h2>
+              <div className="flex items-start gap-1.5">
+                {/* The name keeps its own width, so the check sits beside it
+                    rather than at the far edge of the row. */}
+                <h2 className="line-clamp-2 min-w-0 text-title leading-tight">{name}</h2>
                 {verified || connectedShop?.isLinked ? (
                   <ShieldCheck
-                    className="size-4 shrink-0 text-brand"
+                    className="mt-1.5 size-4 shrink-0 text-brand"
                     aria-label={t('dealers.verified')}
                   />
                 ) : null}
               </div>
+              {/* The check belongs to the name, so its date reads right under it
+                  instead of in a second "Verified" block further down the page. */}
+              {verified && entry.verifiedAt !== null ? (
+                <p className="mt-1 text-caption text-muted-foreground">
+                  {t('dealer.profile.verifiedOn', {
+                    date: formatDay(new Date(entry.verifiedAt), locale),
+                  })}
+                  {entry.establishedYear
+                    ? ` · ${t('dealer.detail.since', { year: entry.establishedYear })}`
+                    : ''}
+                </p>
+              ) : null}
             </div>
           </div>
 
@@ -425,25 +420,6 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
                 {openLabel}
               </span>
             ) : null}
-          </div>
-
-          {/* The two things a farmer came to do. */}
-          <div className="mt-3 flex gap-2">
-            <Button
-              className="h-11 flex-1 rounded-full"
-              onClick={() => onBuyProduct({ dealerId: entry.id, shopName: name })}
-            >
-              <Package className="size-4" aria-hidden />
-              {t('orders.buy.title')}
-            </Button>
-            <Button
-              variant="outline"
-              className="h-11 flex-1 rounded-full"
-              onClick={() => onOpenChat(entry.id)}
-            >
-              <MessageCircle className="size-4" aria-hidden />
-              {t('dealer.page.message')}
-            </Button>
           </div>
 
           <div className="mt-3">{visitCard}</div>
@@ -563,15 +539,42 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
                       </span>
                     </span>
                   </button>
+                  {/* One tap puts this bag in the cart, and the picture leaves
+                      the card and lands in the cart button to say so. The old
+                      button opened a basket the farmer then had to fill again. */}
                   <div className="px-2.5 pb-2.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        onBuyProduct({ dealerId: entry.id, shopName: name, productId: product.id })
-                      }
-                      className="h-8 w-full rounded-full bg-brand-soft text-caption font-medium text-brand"
+                      onClick={(event) => {
+                        const picture = event.currentTarget
+                          .closest('li')
+                          ?.querySelector('img');
+                        const outcome = cart.add({
+                          dealerId: entry.id,
+                          dealerName: name,
+                          productId: product.id,
+                          name: product.name,
+                          brand: product.brand,
+                          packSize: product.packSize,
+                          imageUrl: product.imageUrl ?? null,
+                          unitPrice: product.unitPrice,
+                        });
+                        flyToCart(
+                          picture?.getBoundingClientRect() ?? null,
+                          product.imageUrl ?? null,
+                          initialsOf(product.name),
+                        );
+                        toast.success(
+                          outcome === 'new-shop'
+                            ? t('cart.newShop', { name })
+                            : t('cart.added', { name: product.name }),
+                        );
+                      }}
+                      aria-label={t('cart.add', { name: product.name })}
+                      className="flex h-8 w-full items-center justify-center gap-1 rounded-full bg-brand-soft text-caption font-medium text-brand motion-safe:transition-transform motion-safe:active:scale-95"
                     >
-                      {t('orders.buy.title')}
+                      <Plus className="size-3.5" aria-hidden />
+                      {t('cart.addShort')}
                     </button>
                   </div>
                 </li>
@@ -665,37 +668,28 @@ export function DealerDetailScreen({ dealerId, onBack, onOpenChat, onOpenProduct
             <p className="mt-2 text-caption text-muted-foreground">{t('dealer.profile.rankNote')}</p>
           </div>
 
-          {/* Verification, said once and plainly. An unverified shop is not a bad
-              shop — it is a shop whose papers this app has not seen. */}
-          {verified && entry.verifiedAt !== null ? (
-            <div>
-              <p className="flex items-center gap-1.5 text-body-sm font-medium text-brand">
-                <ShieldCheck className="size-4" aria-hidden />
-                {t('dealers.verified')}
-              </p>
-              <p className="mt-1 text-caption text-muted-foreground">
-                {t('dealer.profile.verifiedOn', {
-                  date: formatDay(new Date(entry.verifiedAt), locale),
-                })}
-              </p>
-              {entry.establishedYear ? (
-                <p className="mt-1 text-caption text-muted-foreground">
-                  {t('dealer.detail.since', { year: entry.establishedYear })}
-                </p>
-              ) : null}
-            </div>
-          ) : (
+          {/* An unverified shop is not a bad shop — it is a shop whose papers
+              this app has not seen. A verified shop already wears the check by its
+              name, with the date beneath it. */}
+          {!verified ? (
             <p className="flex items-start gap-2 rounded-md bg-amber-50 px-3 py-2.5 text-caption text-amber-800 dark:bg-amber-500/20 dark:text-amber-100">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               {t('dealer.profile.unverified')}
             </p>
-          )}
+          ) : null}
 
           <p className="rounded-md bg-muted px-3.5 py-3 text-body-sm text-muted-foreground">
             {t('dealer.profile.checked')}
           </p>
         </section>
       )}
+
+      {visitOpen ? (
+        <ShopRequestSheet
+          dealer={{ id: entry.id, name }}
+          onClose={() => setVisitOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

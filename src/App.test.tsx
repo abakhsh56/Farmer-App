@@ -101,7 +101,8 @@ describe('App', () => {
       (button) => button.textContent?.trim() || button.getAttribute('aria-label'),
     );
 
-    expect(labels).toEqual(['Home', 'Shop', 'Assistant', 'Chat', 'Community']);
+    /* The basket took the middle slot; the assistant floats on the right. */
+    expect(labels).toEqual(['Home', 'Shop', 'Cart', 'Chat', 'Community']);
     expect(screen.queryByRole('button', { name: 'Me' })).not.toBeInTheDocument();
   });
 
@@ -138,6 +139,8 @@ describe('App', () => {
 
     /* The dealer row is a service read, so it arrives a tick after the paint. */
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }));
+    /* The shelf is the shop's first tab; the counters are the second. */
+    await userEvent.click(screen.getByRole('tab', { name: 'Dealers' }));
     await userEvent.click(
       await screen.findByRole('button', { name: 'Chat with Ali Traders' }, READY),
     );
@@ -180,6 +183,7 @@ describe('App', () => {
     render(<App />);
 
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Dealers' }));
 
     expect(await screen.findByText('Ali Traders', {}, READY)).toBeInTheDocument();
     expect(screen.getByText('Wazirabad Agri Center')).toBeInTheDocument();
@@ -318,6 +322,7 @@ describe('chat', () => {
     render(<App />);
 
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Dealers' }));
     await userEvent.click(screen.getByRole('button', { name: 'Chat with Ali Traders' }));
 
     expect(screen.getByText('Assalam o Alaikum. Do you have Roundup in stock?')).toBeInTheDocument();
@@ -398,6 +403,7 @@ describe('scan', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Back' }));
     await userEvent.click(screen.getByRole('button', { name: 'Back' }));
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Dealers' }));
 
     // The same product on the same shop's page, at the same price.
     await userEvent.click(await screen.findByRole('button', { name: /^Ali Traders/ }, READY));

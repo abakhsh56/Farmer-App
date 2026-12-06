@@ -46,7 +46,7 @@ export function ImagePreviewProvider({ children }: { children: ReactNode }) {
             type="button"
             onClick={() => setShown(null)}
             aria-label={t('image.close')}
-            className="absolute end-3 top-3 grid size-10 place-items-center rounded-full bg-cream-50/15 text-cream-50"
+            className="absolute end-3 top-3 grid size-10 place-items-center rounded-full bg-cream-50/15 text-cream-50 backdrop-blur"
           >
             <X className="size-5" aria-hidden />
           </button>

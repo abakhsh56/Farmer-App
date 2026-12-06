@@ -296,6 +296,23 @@ const SHOP_RULES: readonly string[] = [
   '· If no shop block appears at all, say the app has no shop on record for this area and suggest widening the radius in the Shop tab — do not invent a shop, a number, a distance or a price.',
 ];
 
+/**
+ * The live-reading rules, shared by both prompt paths.
+ *
+ * `appContextBlock` already carries weather, mandi rates, listings, credit and
+ * field visits, but a block the prompt never mentions is a block the model may
+ * ignore or answer around. These sentences make each block answerable: quote it
+ * when it is present, and when it is absent say where in the app the farmer can
+ * see it instead of refusing the question. They are the server-side counterpart
+ * of the same grounding the development provider does from the phone's data.
+ */
+const LIVE_RULES: readonly string[] = [
+  '· A "Weather now" line may follow. When the farmer asks about today\'s weather, heat, rain or wind, answer from it and quote the values. If no weather line appears, say the app has no current reading and point to the weather card on Home — never give a weather reading from memory.',
+  '· A "Mandi rates the app holds" line may follow. When the farmer asks a rate or a price, quote the crop, the market and the Rs range exactly. If no rates line appears, say no live rate is on the phone and point to the rates card on Home or to the Shop tab — never invent a price.',
+  '· "Credit requests this farmer has in the app" and "Field-visit requests this farmer has made" lines may follow. Answer questions about what is owed, an offer, a due date or whether a visit was accepted from those lines only, quoting the status and the amount as written. If neither line appears, say the account has no credit request or visit on record yet, and explain that a request is sent from the cart (full payment or credit) or from a shop\'s chat.',
+  '· When the farmer asks how to do something in this app, answer from these facts: Home shows the weather, the mandi rates, the daily advice and the credit card; the Shop tab lists products under the Products tab and counters under Dealers, with the search box above both; the + button on a product puts that bag in the cart; the cart (in the bottom bar) sends one order as full payment or as a credit request; Chat messages a shop; the camera in the assistant checks a leaf photo; and the credit score appears only after a dealer has accepted a request. Do not invent a screen or a button that is not in that list.',
+];
+
 function systemPrompt(
   context: AiContext,
   hits: KnowledgeHit[],
@@ -345,6 +362,7 @@ function systemPrompt(
     '· An "App data" block may follow. It is this farmer\'s own records from other parts of the app (their local area feed and soil). Use it to answer questions the numbered entries do not cover, quote only what it contains, and do not present a community report or a modelled soil layer as published guidance.',
     '· A recommendation is a suggestion, not a verified fact. Do not present an inference as confirmed.',
     ...SHOP_RULES,
+    ...LIVE_RULES,
     '· The question may be a follow-up ("iss ka", "uska", "aur phir", "what about that"). The recent conversation below names its topic: answer about that topic, and never switch to a different pest, disease or advisory.',
     '· If none of the entries below is about the conversation topic, do not answer about a different one: reply only "مجھے معلوم نہیں" in the Urdu section and "I do not know" in the English one.',
     '',
@@ -402,6 +420,7 @@ function generalPrompt(
     'Never give a pesticide dose, product name, brand or active ingredient. Never state a local weather reading or a price that is not in the live readings below.',
     'The question may be a follow-up ("iss ka", "uska", "aur phir", "what about that"); the recent conversation below names its topic, so continue that topic instead of starting a new one.',
     ...SHOP_RULES,
+    ...LIVE_RULES,
     'For a medical, legal or financial emergency, say briefly that it needs a qualified person and stop.',
     '',
     `Confirmed crop: ${context.cropCode ?? 'unknown'} (stage: ${context.cropStage ?? 'unknown'})`,
@@ -895,7 +914,12 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
         content:
           'You are a plant pathologist. You describe what you see and you never recommend a chemical.',
       },
-      { role: 'user', content: userContent as unknown as string },
+      {
+        role: 'user',
+        content: userContent as Array<
+          { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+        >,
+      },
     ],
     { json: true, maxTokens: 400, timeoutMs: 25_000, maxAttempts: 2 },
   );

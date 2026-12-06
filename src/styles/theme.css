@@ -554,6 +554,20 @@
  *
  * All three are switched off for a person who asked their phone for less motion.
  */
+@keyframes cart-pop {
+  0% {
+    transform: scale(0.4);
+    opacity: 0.4;
+  }
+  60% {
+    transform: scale(1.25);
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
 @keyframes community-heart-pop {
   0% {
     transform: scale(1);

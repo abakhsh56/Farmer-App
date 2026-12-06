@@ -1,26 +1,20 @@
-import {
-  BookmarkPlus,
-  Check,
-  Map as MapIcon,
-  MessageCircle,
-  Search,
-  ShieldCheck,
-} from 'lucide-react';
+import { Check, MessageCircle, Plus, Search, ShieldCheck, Store } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import { EmptyState, ErrorState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import {
   MAX_RADIUS_KM,
   PROFILE_AREA,
-  RADIUS_OPTIONS,
   areaNameKey,
   dealerNameKey,
   tagLabel,
   type DealerTag,
 } from '@/data/dealers';
+import { useCart } from '@/cart/CartProvider';
+import { SearchSettingsSheet } from '@/location/SearchSettingsSheet';
+import { flyToCart } from '@/cart/fly';
 import { useLocale } from '@/i18n/LocaleProvider';
 import { useLocation } from '@/location/LocationProvider';
 import type { MessageKey } from '@/i18n/catalog';
@@ -83,7 +77,6 @@ const FILTERS: ReadonlyArray<{ id: FilterId; labelKey: MessageKey }> = [
 ];
 
 export function DealersScreen({
-  onOpenChat,
   onOpenShopChat,
   onOpenSearch,
   onOpenLocationSearch,
@@ -92,7 +85,6 @@ export function DealersScreen({
   section,
   onSectionChange,
 }: {
-  onOpenChat: (dealerKey: string) => void;
   /**
    * Opens the conversation with one shop on the dealer's own platform.
    *
@@ -113,7 +105,17 @@ export function DealersScreen({
   onSectionChange?: (next: 'products' | 'dealers') => void;
 }) {
   const { t, locale } = useLocale();
-  const [filter, setFilter] = useState<FilterId>('all');
+  /*
+   * The shop list has one switch, not six.
+   *
+   * "Open now" is the only thing about a counter the farmer cannot see on the
+   * row itself, so it is the only filter the list keeps. A category is a fact
+   * about what a shop stocks, and that belongs on the shelf below, where the
+   * stock itself is listed.
+   */
+  const [openOnly, setOpenOnly] = useState(false);
+  /* The shelf's own chips: what kind of thing the farmer is looking for. */
+  const [productFilter, setProductFilter] = useState<FilterId>('all');
   /**
    * Two answers in one shop: the shelf (products) and the shops (dealers).
    *
@@ -122,7 +124,7 @@ export function DealersScreen({
    * product opened in the shelf used to land the farmer on the dealer list, because
    * the section had reset to its default while they were away.
    */
-  const [ownSection, setOwnSection] = useState<'products' | 'dealers'>('dealers');
+  const [ownSection, setOwnSection] = useState<'products' | 'dealers'>('products');
   const shopSection = section ?? ownSection;
   const setShopSection = onSectionChange ?? setOwnSection;
 
@@ -136,6 +138,8 @@ export function DealersScreen({
   const location = useLocation();
   /* The dealer's own platform, which is where a shop actually exists. */
   const shopApi = useShopApi();
+  /* The basket the cart button in the shell shows. */
+  const cart = useCart();
   /* The shop being opened, so its row can say so while the platform answers. */
   const [shopBusy, setShopBusy] = useState<string | null>(null);
 
@@ -280,7 +284,10 @@ export function DealersScreen({
        */
       radiusKm: MAX_RADIUS_KM,
       origin: searchOrigin,
-      tags: filter === 'all' || filter === 'open' ? undefined : [filter],
+      /* The list narrows by "open now" on-device; a category is the shelf's
+         question, and asking the server for a tag here would hide shops that
+         stock it without tagging themselves. */
+      tags: undefined,
     },
     locationReady,
   );
@@ -372,16 +379,29 @@ export function DealersScreen({
    */
   const products = productsNear;
 
+  /* Which counters are open, so the shelf can be narrowed to those. */
+  const openShopIds = new Set(shops.filter((shop) => shop.openNow === true).map((shop) => shop.id));
+
+  /*
+   * The shelf under the chosen chip.
+   *
+   * A category comes from the listing's own `category` — the shop's own word for
+   * what it is selling — and never from a guess at the product's name. A listing
+   * the shop filed under nothing is shown under All and in no category, which is
+   * the same rule the dealer tags already follow.
+   */
+  const shelf = products.data.filter((hit) => {
+    if (productFilter === 'all') return true;
+    if (productFilter === 'open') return openShopIds.has(hit.dealerId);
+    return (hit.product.category ?? '').toLowerCase().includes(productFilter);
+  });
+
   /*
    * The chosen filter, applied once to the merged list. A shop known only to the
    * platform has published no tags, so it cannot claim to stock a category; it is
    * left out of a category filter rather than shown without evidence.
    */
-  const filteredShops = shops.filter((shop) => {
-    if (filter === 'open') return shop.openNow === true;
-    if (filter === 'all') return true;
-    return shop.tags.includes(filter);
-  });
+  const filteredShops = openOnly ? shops.filter((shop) => shop.openNow === true) : shops;
 
   /* Inside the radius the farmer chose — the only rows that may be called results. */
   const rows = filteredShops.filter(
@@ -487,26 +507,19 @@ export function DealersScreen({
       {shopSection === 'dealers' ? (
         <>
       <ul className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {FILTERS.map(({ id, labelKey }) => {
-          const active = id === filter;
-          return (
-            <li key={id} className="shrink-0">
-              <button
-                type="button"
-                aria-pressed={active}
-                onClick={() => setFilter(id)}
-                className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-body-sm font-medium leading-none ${
-                  active
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-muted text-muted-foreground'
-                }`}
-              >
-                {active ? <Check className="size-3.5" aria-hidden /> : null}
-                {t(labelKey)}
-              </button>
-            </li>
-          );
-        })}
+        <li className="shrink-0">
+          <button
+            type="button"
+            aria-pressed={openOnly}
+            onClick={() => setOpenOnly((value) => !value)}
+            className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-body-sm font-medium leading-none ${
+              openOnly ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+            }`}
+          >
+            {openOnly ? <Check className="size-3.5" aria-hidden /> : null}
+            {t('dealers.filter.openNow')}
+          </button>
+        </li>
       </ul>
 
       {search.status === 'loading' ? <LoadingState label={t('rates.loading')} /> : null}
@@ -560,6 +573,31 @@ export function DealersScreen({
 
       {shopSection === 'products' ? (
         <>
+          {/* The shelf's chips: All, open counters, and the categories a shop
+              files its stock under. */}
+          <ul className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {FILTERS.filter(({ id }) => id !== 'open').map(({ id, labelKey }) => {
+              const active = id === productFilter;
+              return (
+                <li key={id} className="shrink-0">
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setProductFilter(id)}
+                    className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-body-sm font-medium leading-none ${
+                      active
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-muted text-muted-foreground'
+                    }`}
+                  >
+                    {active ? <Check className="size-3.5" aria-hidden /> : null}
+                    {t(labelKey)}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+
           {products.status === 'loading' ? <LoadingState label={t('rates.loading')} /> : null}
 
           {products.status === 'error' ? (
@@ -600,8 +638,14 @@ export function DealersScreen({
                 />
               ) : null}
 
+              {shelf.length === 0 && products.data.length > 0 ? (
+                <p className="mt-3 text-center text-body-sm text-muted-foreground">
+                  {t('shop.products.emptyFilter')}
+                </p>
+              ) : null}
+
               <ul className="mt-2 space-y-2.5">
-                {products.data.map((hit) => {
+                {shelf.map((hit) => {
                   const name = dealerLabel(hit.dealerId, hit.dealerName);
                   const openable = hit.product.canonicalProductId !== null;
                   const subtitle = [hit.product.brand, hit.product.packSize]
@@ -647,11 +691,21 @@ export function DealersScreen({
                           <span className="line-clamp-2 block text-body font-medium leading-snug">
                             {hit.product.name}
                           </span>
-                          {subtitle ? (
-                            <span className="mt-0.5 block truncate text-caption text-muted-foreground">
-                              {subtitle}
-                            </span>
-                          ) : null}
+                          {/* The pack and whose shelf it is share one line: the
+                              two facts a farmer compares across rows, read across
+                              rather than down. */}
+                          <span className="mt-0.5 flex min-w-0 items-center gap-1 text-caption text-muted-foreground">
+                            {subtitle ? (
+                              <>
+                                <span className="truncate">{subtitle}</span>
+                                <span aria-hidden className="shrink-0">
+                                  ·
+                                </span>
+                              </>
+                            ) : null}
+                            <Store className="size-3 shrink-0" aria-hidden />
+                            <span className="truncate">{name}</span>
+                          </span>
                           <span className="mt-1 block text-label font-medium tabular-nums">
                             {hit.product.unitPrice !== null
                               ? formatMoney(hit.product.unitPrice, locale, t)
@@ -660,13 +714,39 @@ export function DealersScreen({
                         </span>
                       </button>
 
+                      {/* The one action a shelf row has: put the bag aside.
+                          The picture leaves the row and lands in the cart, so
+                          the tap is confirmed where the farmer is looking. */}
                       <button
                         type="button"
-                        onClick={() => onOpenChat(hit.dealerId)}
-                        aria-label={t('dealers.chatAria', { name })}
-                        className="grid size-9 shrink-0 place-items-center rounded-full bg-muted"
+                        onClick={(event) => {
+                          const picture = event.currentTarget
+                            .closest('li')
+                            ?.querySelector('img');
+                          const outcome = cart.add({
+                            dealerId: hit.dealerId,
+                            dealerName: name,
+                            productId: hit.product.id,
+                            name: hit.product.name,
+                            packSize: hit.product.packSize,
+                            imageUrl: hit.product.imageUrl ?? null,
+                            unitPrice: hit.product.unitPrice,
+                          });
+                          flyToCart(
+                            picture?.getBoundingClientRect() ?? null,
+                            hit.product.imageUrl ?? null,
+                            initialsOf(hit.product.name),
+                          );
+                          toast.success(
+                            outcome === 'new-shop'
+                              ? t('cart.newShop', { name })
+                              : t('cart.added', { name: hit.product.name }),
+                          );
+                        }}
+                        aria-label={t('cart.add', { name: hit.product.name })}
+                        className="grid size-9 shrink-0 place-items-center rounded-full bg-brand-soft text-brand motion-safe:transition-transform motion-safe:active:scale-95"
                       >
-                        <MessageCircle className="size-4" aria-hidden />
+                        <Plus className="size-4" aria-hidden />
                       </button>
                     </li>
                   );
@@ -681,174 +761,4 @@ export function DealersScreen({
 }
 
 /* ── search settings: the place, and how far to look ─────────────────────── */
-
-function SearchSettingsSheet({
-  radius,
-  onChangeRadius,
-  onOpenLocationSearch,
-}: {
-  radius: number;
-  onChangeRadius: (next: number) => void;
-  onOpenLocationSearch: () => void;
-}) {
-  const { t } = useLocale();
-  const location = useLocation();
-
-  /**
-   * The explicit save, moved here with the card it used to live in.
-   *
-   * No identity gate: choosing where you are is not said *to* anyone — see
-   * LocationProvider — so it is written to the account when there is one and to
-   * the phone when there is not, and neither path needs the farmer to sign up
-   * first. The temporary area is released once it is the saved location, because
-   * keeping it would leave the app reporting "temporary" about the very place it
-   * now owns.
-   */
-  const saveLocation = () => {
-    const point = location.temporary;
-    if (!point) return;
-
-    void (async () => {
-      try {
-        await location.save({
-          label: point.label,
-          lat: point.lat,
-          lon: point.lon,
-          source: point.source,
-          radiusKm: location.radiusKm,
-        });
-        location.clearTemporary();
-        toast.success(t('location.savedToast'));
-      } catch (failure) {
-        toast.error(
-          t('location.saveFailed', {
-            reason: failure instanceof Error ? failure.message : '',
-          }),
-        );
-      }
-    })();
-  };
-
-  /*
-   * Two facts, in the order a farmer thinks about them: where the app is reading
-   * from, then the circle drawn around it.
-   *
-   * The four hard-coded towns that used to be listed here looked like a choice
-   * but were not one: they could only ever be the same four places, while the
-   * search page can find any village in the country. So the row states the place
-   * and "Change" opens the page that can actually change it — one destination,
-   * not a second list that competes with it.
-   */
-  return (
-    <Sheet>
-      <SheetTrigger asChild>
-        <button
-          type="button"
-          aria-label={t('dealer.search.settings')}
-          className="grid size-10 place-items-center rounded-full bg-muted"
-        >
-          {/* The farm-map glyph, with the verified badge from the same art: the
-              two facts this sheet owns are the area and the shops confirmed in
-              it. Composed from two icons rather than shipped as an image, so it
-              inherits the theme's colour in both themes. */}
-          <span className="relative grid size-5 place-items-center">
-            <MapIcon className="size-5" aria-hidden />
-            <ShieldCheck
-              className="absolute -bottom-1 -end-1 size-3.5 rounded-full bg-muted"
-              aria-hidden
-            />
-          </span>
-        </button>
-      </SheetTrigger>
-      <SheetContent side="bottom" className="mx-auto w-full max-w-[430px]">
-        <SheetHeader>
-          <SheetTitle>{t('dealer.search.settings')}</SheetTitle>
-        </SheetHeader>
-
-        <div className="flex flex-col gap-5 p-4 pt-0">
-          <section>
-            <p className="text-label text-muted-foreground">{t('location.current')}</p>
-            <div className="mt-1 flex items-start justify-between gap-3">
-              <p className="min-w-0 flex-1 truncate text-body font-medium">
-                {location.placeLabel || t('location.none')}
-              </p>
-              <button
-                type="button"
-                onClick={onOpenLocationSearch}
-                className="shrink-0 rounded-full py-0.5 text-label font-medium text-brand motion-safe:transition-transform motion-safe:active:scale-95"
-              >
-                {t('location.changePlace')}
-              </button>
-            </div>
-
-            {/*
-              The sentence the shop header used to carry, kept where the place is
-              changed. It is the app being honest about whose the place is: a guest's
-              is on the phone, a signed-in farmer's is on the account, and a search
-              in a temporary area is not either of those until it is saved.
-            */}
-            <p className="mt-1.5 text-caption text-muted-foreground">
-              {location.isTemporary
-                ? t('location.temporaryHint', {
-                    place: location.placeLabel,
-                    saved: location.saved?.label ?? t('location.none'),
-                  })
-                : location.hasSaved
-                  ? t(location.savedOnDevice ? 'location.savedHintDevice' : 'location.savedHint')
-                  : t('location.defaultHint')}
-            </p>
-
-            {location.isTemporary ? (
-              <div className="mt-2 flex items-center gap-3">
-                <Button
-                  size="sm"
-                  className="h-9 rounded-full"
-                  disabled={location.saving}
-                  onClick={saveLocation}
-                >
-                  <BookmarkPlus className="size-4" aria-hidden />
-                  {location.saving ? t('location.saving') : t('location.save')}
-                </Button>
-                {location.hasSaved ? (
-                  <button
-                    type="button"
-                    onClick={location.clearTemporary}
-                    className="rounded-full py-1 text-caption text-muted-foreground"
-                  >
-                    {t('location.useSaved')}
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
-
-          <section>
-            <p className="text-label text-muted-foreground">{t('dealer.search.currentRadius')}</p>
-            <ul className="mt-2 flex flex-wrap gap-2">
-              {RADIUS_OPTIONS.map((km) => {
-                const active = km === radius;
-                return (
-                  <li key={km}>
-                    <button
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onChangeRadius(km)}
-                      className={`rounded-full px-3.5 py-2 text-body-sm font-medium leading-none ${
-                        active
-                          ? 'bg-primary text-primary-foreground'
-                          : 'bg-muted text-muted-foreground'
-                      }`}
-                    >
-                      {t('dealer.search.radiusValue', { km })}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        </div>
-      </SheetContent>
-    </Sheet>
-  );
-}
 

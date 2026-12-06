@@ -39,12 +39,39 @@ export type ShopOffer = {
   status: string;
 };
 
+/**
+ * A person the shop named, from a string or from the row it points at.
+ *
+ * The dealer's `visits.assigned_to` is a `uuid` into its own staff table, and a
+ * uuid printed on the farmer's card is not a name. So a value is only taken when
+ * it reads as a name: either a plain string that is not an id, or the `name` of the
+ * object a backend that resolved the person sends back.
+ */
+function personName(value: unknown): string | null {
+  const direct = text(value);
+  if (direct) return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(direct) ? null : direct;
+  const row = record(value);
+  return text(firstOf(row, ['name', 'full_name', 'fullName', 'display_name', 'displayName']));
+}
+
 export type ShopVisit = {
   id: string;
   purpose: string | null;
   window: string | null;
   status: string;
   createdAt: string | null;
+  /**
+   * Who the shop is sending, once it has accepted.
+   *
+   * The shop's own words for the person's name. Absent until a decision, and
+   * absent even then on a shop that does not staff visits by name — the card
+   * omits the row rather than inventing "Shop staff".
+   */
+  assignedTo?: string | null;
+  /** The time the shop fixed, when its answer named one (`scheduled_for`). */
+  scheduledFor?: string | null;
+  /** When the shop answered, so the answer sits at its own moment in the thread. */
+  decidedAt?: string | null;
 };
 
 /**
@@ -474,16 +501,49 @@ export function normaliseThread(value: unknown, media: ShopMediaRow[] = []): Sho
   const visits = (Array.isArray(firstOf(row, ['visits', 'visit_requests']))
     ? (firstOf(row, ['visits', 'visit_requests']) as unknown[])
     : [])
-    .map((entry) => {
+    .map((entry): ShopVisit | null => {
       const visit = record(entry);
       const id = text(visit.id);
       if (!id) return null;
+      /*
+       * A visit's answer carries who and when, and the farmer needs both: "accepted"
+       * alone leaves him waiting at the gate with no name and no hour. Each field is
+       * read from the names the shop contract has used and stays `undefined` when the
+       * shop sent none, so the card can leave the row out instead of filling it in.
+       */
       return {
         id,
         purpose: text(visit.purpose),
-        window: text(firstOf(visit, ['window', 'preferred_window', 'scheduled_for', 'day'])),
+        window: text(firstOf(visit, ['window', 'preferred_window', 'day'])),
         status: (text(visit.status) ?? 'unknown').toLowerCase(),
         createdAt: text(firstOf(visit, ['created_at', 'createdAt', 'requested_at'])),
+        assignedTo: personName(
+          firstOf(visit, [
+            'assigned_name',
+            'assignedName',
+            'assignee_name',
+            'assigneeName',
+            'staff_name',
+            'visitor_name',
+            'assigned_person',
+            'assignee',
+            'assigned_to',
+            'assignedTo',
+          ]),
+        ),
+        scheduledFor: text(
+          firstOf(visit, [
+            'scheduled_for',
+            'scheduledFor',
+            'scheduled_at',
+            'scheduledAt',
+            'visit_at',
+            'slot',
+          ]),
+        ),
+        decidedAt: text(
+          firstOf(visit, ['decided_at', 'decidedAt', 'responded_at', 'respondedAt', 'answered_at']),
+        ),
       } satisfies ShopVisit;
     })
     .filter((visit): visit is ShopVisit => visit !== null);

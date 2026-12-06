@@ -141,6 +141,40 @@ function read(key: BuildEnvKey): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+/**
+ * The assistant's gateway, from the project the app already signs in to.
+ *
+ * `VITE_AI_ENDPOINT` was never set in any build, so every APK and every site ran
+ * the development assistant: a scripted index that answers most questions "not
+ * covered" and labels what it does answer "the AI model is unavailable". The Edge
+ * Function was deployed the whole time, in the same project as the sign-in —
+ * `/functions/v1/ai` — and nothing pointed at it.
+ *
+ * Deriving the address from that project removes the second thing a deployment
+ * had to remember, and it cannot cross environments: a staging build signs in to
+ * staging, so its questions go to staging's gateway.
+ *
+ * The local stack is included when its functions are being served
+ * (`supabase functions serve ai`), which is what makes `dev` exercise the same
+ * gateway as the hosted environments instead of a scripted stand-in. Without the
+ * function running the call fails visibly; it does not silently fall back to canned
+ * answers, because a demo answer that looks real is worse than an honest error.
+ */
+export function derivedAiEndpoint(supabaseUrl: string | null): string | null {
+  if (!supabaseUrl) return null;
+  try {
+    const url = new URL(supabaseUrl);
+    const hosted = url.protocol === 'https:' && url.hostname.endsWith('.supabase.co');
+    const loopback =
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+    if (!hosted && !loopback) return null;
+    return `${url.origin}/functions/v1/ai`;
+  } catch {
+    return null;
+  }
+}
+
 function build(): ServiceConfig {
   /*
    * Which project this build belongs to is decided by `VITE_APP_ENV`, not by
@@ -201,7 +235,7 @@ function build(): ServiceConfig {
   const marketplaceKey = shopProjectKey;
   const shopApiUrl = shopProjectUrl;
   const shopApiKey = shopProjectKey;
-  const aiEndpoint = read('VITE_AI_ENDPOINT');
+  const aiEndpoint = read('VITE_AI_ENDPOINT') ?? derivedAiEndpoint(supabaseUrl);
   const otpEndpoint = read('VITE_OTP_ENDPOINT');
   const dealerEndpoint = read('VITE_DEALER_ENDPOINT');
   const weatherIngestEndpoint = read('VITE_WEATHER_INGEST_ENDPOINT');
