@@ -812,7 +812,7 @@ async function handleAsk(body: Record<string, unknown>, caller: AuthedCaller): P
     text: reply.text,
     citations,
     escalate: confidence < CONFIDENCE_THRESHOLD || recommendationWarnings.length > 0,
-    caveats: [...caveatsFor(hits, effective, mode), ...recommendationWarnings, ...extraCaveats],
+    caveats: [...caveatsFor(hits, effective, mode), ...recommendationWarnings],
     ...(requestId ? { requestId } : {}),
     metadata: metadataFor(farmerPrompt, hits.map((hit) => hit.slug)),
     generation: 'model',
