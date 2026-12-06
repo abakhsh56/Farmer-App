@@ -16,6 +16,7 @@ import {
   adoptAccount,
   cancelRequest,
   createState,
+  editAccount,
   hydrate,
   markContextMigrated,
   requestAccount,
@@ -66,6 +67,18 @@ export type SessionValue = {
   /** The reason on the open sheet, if it is open. */
   pendingReason: MessageKey | null;
   dismiss: () => void;
+  /**
+   * The farmer editing their own record — name, number, picture.
+   *
+   * Returned rather than thrown so the settings screen can say *why* a name or a
+   * number was refused, with the same words the sign-in sheet uses.
+   */
+  updateProfile: (changes: {
+    name?: string;
+    phone?: string | null;
+    email?: string | null;
+    photo?: string | null;
+  }) => Result;
   /** How the identity document is doing against the backend, for the Profile row. */
   sync: SyncStatus;
 };
@@ -230,6 +243,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       dismiss: () => {
         pendingAction.current = null;
         setState((current) => cancelRequest(current));
+      },
+      updateProfile: (changes) => {
+        const { state: next, result } = editAccount(state, changes);
+        if (result.ok) setState(next);
+        return result;
       },
     }),
     [state, t, runPending, document.status, setState],

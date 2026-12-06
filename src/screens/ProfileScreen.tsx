@@ -13,6 +13,7 @@ import {
   MapPin,
   Pencil,
   ReceiptText,
+  Settings,
   Sprout,
   Store,
   SlidersHorizontal,
@@ -64,8 +65,11 @@ export function ProfileScreen({
   onOpenLocationSearch,
   onOpenOrders,
   onOpenCreditScore,
+  onOpenSettings,
 }: {
   onBack: () => void;
+  /** The farmer's own record, editable, on its own screen. */
+  onOpenSettings: () => void;
   onOpenDealers: () => void;
   onOpenInterests: () => void;
   onOpenAlerts: () => void;
@@ -146,14 +150,25 @@ export function ProfileScreen({
           heading is here for assistive technology rather than on screen. */}
       <h1 className="sr-only">{t('profile.title')}</h1>
 
-      <button
-        type="button"
-        aria-label={t('common.back')}
-        onClick={onBack}
-        className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full"
-      >
-        <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
-      </button>
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-label={t('common.back')}
+          onClick={onBack}
+          className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
+        >
+          <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
+        </button>
+        {/* The record behind everything below it: name, number, photo, language. */}
+        <button
+          type="button"
+          aria-label={t('profile.settings.open')}
+          onClick={onOpenSettings}
+          className="grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
+        >
+          <Settings className="size-5" aria-hidden />
+        </button>
+      </div>
 
       {/*
         The farmer's own name and contact, or the way in.
@@ -168,8 +183,12 @@ export function ProfileScreen({
         */}
       {account ? (
         <div className="mt-2 flex items-center gap-3.5">
-          <span className="grid size-15 shrink-0 place-items-center rounded-full bg-brand text-title font-medium text-brand-foreground">
-            {initialsOf(account.name)}
+          <span className="grid size-15 shrink-0 place-items-center overflow-hidden rounded-full bg-brand text-title font-medium text-brand-foreground">
+            {account.photo ? (
+              <img src={account.photo} alt="" className="size-full object-cover" />
+            ) : (
+              initialsOf(account.name)
+            )}
           </span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-heading">{account.name}</span>

@@ -1,9 +1,9 @@
 import {
   BadgeCheck,
   ChevronLeft,
+  ChevronRight,
   FlaskConical,
   Layers,
-  MessageCircle,
   Package,
   ShieldAlert,
   ShieldCheck,
@@ -32,7 +32,6 @@ type Props = {
   dealerId: string | null;
   onBack: () => void;
   onOpenDealer: (dealerId: string) => void;
-  onOpenChat: (dealerId: string) => void;
   /** Opens this shop's shelf with the product already in the basket. */
   onBuyProduct: (target: { dealerId: string; shopName: string; productId?: string | null }) => void;
 };
@@ -70,7 +69,6 @@ export function ProductDetailScreen({
   dealerId,
   onBack,
   onOpenDealer,
-  onOpenChat,
   onBuyProduct,
 }: Props) {
   const { t, locale } = useLocale();
@@ -111,6 +109,19 @@ export function ProductDetailScreen({
     const key = dealerNameKey(id);
     return key ? t(key) : fallback;
   };
+  /* The listing's shop, named once, from the shop's own record first. */
+  const dealerLabel = dealerId
+    ? dealerName(
+        dealerId,
+        openedFrom.data?.name ??
+          stockists.data.find((row) => row.dealerId === dealerId)?.name ??
+          '',
+      )
+    : '';
+  /* Its own mark, not a generic shop icon: the identity a farmer recognises. */
+  const dealerLogo = dealerId
+    ? (shopApi.shops.find((shop) => shop.shopId === dealerId)?.logoUrl ?? null)
+    : null;
 
   const photo = mine?.imageUrl ?? null;
   const category = entry ? t(entry.categoryKey) : (mine?.category ?? null);
@@ -204,16 +215,6 @@ export function ProductDetailScreen({
             <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
           </button>
 
-          {dealerId ? (
-            <button
-              type="button"
-              aria-label={t('product.detail.message')}
-              onClick={() => onOpenChat(dealerId)}
-              className="absolute end-3 top-3 grid size-10 place-items-center rounded-full bg-background/90 text-foreground shadow-sm backdrop-blur"
-            >
-              <MessageCircle className="size-5" aria-hidden />
-            </button>
-          ) : null}
         </div>
       </section>
 
@@ -252,12 +253,7 @@ export function ProductDetailScreen({
               className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-caption text-muted-foreground"
             >
               <Store className="size-3" aria-hidden />
-              {dealerName(
-                dealerId,
-                openedFrom.data?.name ??
-                  stockists.data.find((row) => row.dealerId === dealerId)?.name ??
-                  '',
-              )}
+              {dealerLabel}
             </button>
           ) : null}
         </div>
@@ -267,6 +263,20 @@ export function ProductDetailScreen({
         ) : (
           <p className="mt-2 text-caption text-muted-foreground">{t('product.page.priceNote')}</p>
         )}
+
+        {/* The one action of this page, above the pack's own facts: buying this
+            listing from the shop it was opened from. */}
+        {mine !== undefined && dealerId !== null ? (
+          <Button
+            className="mt-4 h-12 w-full rounded-full"
+            onClick={() =>
+              onBuyProduct({ dealerId, shopName: dealerLabel, productId: mine.id })
+            }
+          >
+            <Package className="size-4" aria-hidden />
+            {t('orders.buy.title')}
+          </Button>
+        ) : null}
 
         {/* Three facts in a row — the recipe card's cooking time, serving size and
             cuisine, in this product's own terms. */}
@@ -364,57 +374,33 @@ export function ProductDetailScreen({
         ) : null}
 
         {mine !== undefined && dealerId !== null ? (
-          <div className="mt-2 rounded-lg border border-border bg-card p-3">
-            <p className="flex items-center gap-1.5 text-caption text-muted-foreground">
-              <Store className="size-3.5" aria-hidden />
-              {t('product.detail.youOpened')}
-            </p>
-            <p className="mt-1 text-body font-medium">
-              {dealerName(
-                dealerId,
-                openedFrom.data?.name ??
-                  stockists.data.find((row) => row.dealerId === dealerId)?.name ??
-                  '',
+          <button
+            type="button"
+            onClick={() => onOpenDealer(dealerId)}
+            className="mt-2 flex w-full items-center gap-3 rounded-lg border border-border bg-card p-3 text-start"
+          >
+            <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-full bg-brand-soft text-subheading text-brand">
+              {dealerLogo ? (
+                <img
+                  src={dealerLogo}
+                  alt=""
+                  loading="lazy"
+                  className="size-full object-cover"
+                />
+              ) : (
+                initialsOf(dealerLabel)
               )}
-            </p>
-            <Button
-              className="mt-2 h-10 w-full rounded-full"
-              onClick={() =>
-                onBuyProduct({
-                  dealerId,
-                  shopName: dealerName(
-                    dealerId,
-                    openedFrom.data?.name ??
-                      stockists.data.find((row) => row.dealerId === dealerId)?.name ??
-                      '',
-                  ),
-                  productId: mine.id,
-                })
-              }
-            >
-              <Package className="size-4" aria-hidden />
-              {t('orders.buy.title')}
-            </Button>
-            <div className="mt-2 flex gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 flex-1 rounded-full"
-                onClick={() => onOpenChat(dealerId)}
-              >
-                <MessageCircle className="size-3.5" aria-hidden />
-                {t('product.detail.message')}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 flex-1 rounded-full"
-                onClick={() => onOpenDealer(dealerId)}
-              >
-                {t('product.detail.viewShop')}
-              </Button>
-            </div>
-          </div>
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-caption text-muted-foreground">
+                {t('product.detail.youOpened')}
+              </span>
+              <span className="mt-0.5 block truncate text-body font-medium">
+                {dealerLabel}
+              </span>
+            </span>
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground rtl:rotate-180" aria-hidden />
+          </button>
         ) : null}
 
         {others.length > 0 ? (

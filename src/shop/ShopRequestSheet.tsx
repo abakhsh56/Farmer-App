@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { useLocale } from '@/i18n/LocaleProvider';
 import { useSession } from '@/session/SessionProvider';
+import { useVisits } from '@/visits/VisitProvider';
 import { useShopApi } from './ShopApiProvider';
 import { normaliseShopCode } from './api/deepLink';
 import { formatDuration, voiceMimeTypeFor, voiceRecordingSupported } from './api/media';
@@ -24,11 +25,23 @@ import type { PendingRecording } from '@/chat/useVoiceRecorder';
 
 type Props = {
   onClose: () => void;
+  /**
+   * The shop the sheet was opened for, when it is opened from a shop or product
+   * page rather than from that shop's own conversation.
+   *
+   * A shop the farmer is connected to takes the request over its backend. Any
+   * other shop — a branch found in the directory, a listing on a product — has no
+   * channel to it, so the same request goes into this phone's own visit book,
+   * which is what that shop's page already did. One sheet either way.
+   */
+  dealer?: { id: string; name: string };
 };
 
-export function ShopRequestSheet({ onClose }: Props) {
+export function ShopRequestSheet({ onClose, dealer }: Props) {
   const { t } = useLocale();
   const shop = useShopApi();
+  const visits = useVisits();
+  const { requestIdentity } = useSession();
   const [note, setNote] = useState('');
   const [window, setWindow] = useState('');
   const [sending, setSending] = useState(false);
@@ -37,7 +50,9 @@ export function ShopRequestSheet({ onClose }: Props) {
   const [voice, setVoice] = useState<PendingRecording | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const preview = useRef<HTMLAudioElement | null>(null);
-  const canRecord = voiceRecordingSupported() && shop.mediaSupported;
+  /* A connected shop has a channel; a shop the farmer only found does not. */
+  const linked = shop.configured && (dealer === undefined || shop.credential?.shopId === dealer.id);
+  const canRecord = linked && voiceRecordingSupported() && shop.mediaSupported;
 
   /* One object URL for the attached recording, revoked when it is replaced or the
      sheet closes: a cancelled voice note must not stay in the page's memory. */
@@ -77,6 +92,20 @@ export function ShopRequestSheet({ onClose }: Props) {
   };
 
   const submit = async () => {
+    if (!linked) {
+      requestIdentity(() => {
+        if (!dealer) return;
+        const result = visits.requestVisit(dealer.id);
+        if (result.ok) {
+          toast.success(t('visit.request.sent'));
+          onClose();
+        } else {
+          toast.error(t(result.error));
+        }
+      }, 'session.why.visit');
+      return;
+    }
+
     setSending(true);
     try {
       /* The recording goes first. A visit row that says \"voice message\" while the
@@ -115,19 +144,26 @@ export function ShopRequestSheet({ onClose }: Props) {
     <div
       role="presentation"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 px-4 pb-6"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-950/60 px-4 pb-6"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('shop.request.visit')}
         onClick={(event) => event.stopPropagation()}
-        className="max-h-[88dvh] w-full max-w-[430px] overflow-y-auto rounded-xl bg-card p-4 shadow-lg"
+        className="max-h-[88dvh] w-full max-w-[430px] overflow-y-auto rounded-xl border border-border bg-card p-4 shadow-2xl"
       >
         <p className="text-subheading">{t('shop.request.visit')}</p>
         <p className="mt-0.5 text-caption text-muted-foreground">{t('shop.request.visitHint')}</p>
 
         <div className="mt-3 space-y-3">
+          {linked ? null : (
+            <p className="rounded-md bg-muted px-3.5 py-3 text-body-sm text-muted-foreground">
+              {t('shop.request.visitToShop', { shop: dealer?.name ?? '' })}
+            </p>
+          )}
+
+          {linked ? (
           <div>
             <label className="block text-caption text-muted-foreground" htmlFor="shop-note">
               {t('shop.request.note')}
@@ -141,6 +177,7 @@ export function ShopRequestSheet({ onClose }: Props) {
               className="mt-1 min-h-20 w-full resize-none rounded-md bg-muted px-3.5 py-2.5 text-body"
             />
           </div>
+          ) : null}
 
           {canRecord ? (
             <div>
@@ -204,6 +241,7 @@ export function ShopRequestSheet({ onClose }: Props) {
             </div>
           ) : null}
 
+          {linked ? (
           <div>
             <label className="block text-caption text-muted-foreground" htmlFor="shop-window">
               {t('shop.request.window')}
@@ -216,6 +254,7 @@ export function ShopRequestSheet({ onClose }: Props) {
               className="mt-1 h-11 w-full rounded-md bg-muted px-3.5 text-body"
             />
           </div>
+          ) : null}
         </div>
 
         <div className="mt-4 flex gap-2">
@@ -295,14 +334,14 @@ export function ShopConnectSheet({ onClose }: { onClose: () => void }) {
     <div
       role="presentation"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 px-4 pb-6"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-950/60 px-4 pb-6"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('shop.connect.title')}
         onClick={(event) => event.stopPropagation()}
-        className="w-full max-w-[430px] rounded-xl bg-card p-4 shadow-lg"
+        className="w-full max-w-[430px] rounded-xl border border-border bg-card p-4 shadow-2xl"
       >
         <p className="text-subheading">{t('shop.connect.title')}</p>
         <p className="mt-1 text-body-sm text-muted-foreground">{t('shop.connect.body')}</p>

@@ -691,15 +691,18 @@ export function DealersScreen({
                           <span className="line-clamp-2 block text-body font-medium leading-snug">
                             {hit.product.name}
                           </span>
-                          {subtitle ? (
-                            <span className="mt-0.5 block truncate text-caption text-muted-foreground">
-                              {subtitle}
-                            </span>
-                          ) : null}
-                          {/* Whose shelf this bag is on: a listing is one shop's
-                              own price and stock, so the shop is part of what the
-                              row says — not something learned after opening it. */}
-                          <span className="mt-0.5 flex items-center gap-1 text-caption text-muted-foreground">
+                          {/* The pack and whose shelf it is share one line: the
+                              two facts a farmer compares across rows, read across
+                              rather than down. */}
+                          <span className="mt-0.5 flex min-w-0 items-center gap-1 text-caption text-muted-foreground">
+                            {subtitle ? (
+                              <>
+                                <span className="truncate">{subtitle}</span>
+                                <span aria-hidden className="shrink-0">
+                                  ·
+                                </span>
+                              </>
+                            ) : null}
                             <Store className="size-3 shrink-0" aria-hidden />
                             <span className="truncate">{name}</span>
                           </span>

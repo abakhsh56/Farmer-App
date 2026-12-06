@@ -32,6 +32,16 @@ export type Account = {
    * yet — the app can represent that state rather than pretending otherwise.
    */
   partyId: string | null;
+  /**
+   * The farmer's own picture, as a small data URL.
+   *
+   * It travels inside the session document rather than in a bucket: it is the
+   * farmer's own face on their own header, a few kilobytes after the screen has
+   * scaled it, and a second storage system for one thumbnail would be a backend
+   * this app does not have a use for. Absent means "no picture", never a
+   * placeholder face.
+   */
+  photo?: string | null;
 };
 
 export type SessionState = {
@@ -200,6 +210,67 @@ export function adoptAccount(
 export function setPartyId(state: SessionState, partyId: string): SessionState {
   if (!state.account || state.account.partyId === partyId) return state;
   return { ...state, account: { ...state.account, id: partyId, partyId } };
+}
+
+/**
+ * The farmer correcting their own record: the name their header shows, the number
+ * shops reach them on, and the picture beside both.
+ *
+ * Validation follows the sign-in rules rather than inventing a second set — a
+ * number that could not sign in must not be saveable — and the account id is left
+ * alone, because an id is a key every policy matches on, not a label.
+ */
+export function editAccount(
+  state: SessionState,
+  changes: {
+    name?: string;
+    phone?: string | null;
+    email?: string | null;
+    photo?: string | null;
+  },
+): { state: SessionState; result: Result } {
+  const account = state.account;
+  if (!account) return { state, result: { ok: false, error: 'profile.settings.guest' } };
+
+  const name = changes.name?.trim();
+  if (name !== undefined && name.length === 0) {
+    return { state, result: { ok: false, error: 'profile.settings.nameRequired' } };
+  }
+
+  const phone = changes.phone?.trim();
+  if (phone !== undefined && phone.length > 0 && !isPhone(phone)) {
+    return { state, result: { ok: false, error: 'profile.settings.phoneInvalid' } };
+  }
+
+  const email = changes.email?.trim();
+  if (email !== undefined && email.length > 0 && !isEmail(email)) {
+    return { state, result: { ok: false, error: 'profile.settings.emailInvalid' } };
+  }
+
+  /*
+   * Both contacts are editable and both may be given, but not neither: a record
+   * with no way to reach the farmer is not an account any more, and the dealer
+   * who needs to ring about an order would have nothing to dial.
+   */
+  const nextPhone = changes.phone !== undefined ? (phone && phone.length > 0 ? phone : null) : account.phone;
+  const nextEmail = changes.email !== undefined ? (email && email.length > 0 ? email : null) : account.email;
+  if (!nextPhone && !nextEmail) {
+    return { state, result: { ok: false, error: 'profile.settings.phoneInvalid' } };
+  }
+
+  return {
+    state: {
+      ...state,
+      account: {
+        ...account,
+        name: name ?? account.name,
+        phone: nextPhone,
+        email: nextEmail,
+        photo: changes.photo !== undefined ? changes.photo : account.photo,
+      },
+    },
+    result: { ok: true },
+  };
 }
 
 /** Persist the identity only — never the pending action, which belongs to a flow. */

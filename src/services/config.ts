@@ -152,14 +152,23 @@ function read(key: BuildEnvKey): string | null {
  *
  * Deriving the address from that project removes the second thing a deployment
  * had to remember, and it cannot cross environments: a staging build signs in to
- * staging, so its questions go to staging's gateway. A hosted project only: the
- * local stack runs no functions, and `dev` keeps its local provider.
+ * staging, so its questions go to staging's gateway.
+ *
+ * The local stack is included when its functions are being served
+ * (`supabase functions serve ai`), which is what makes `dev` exercise the same
+ * gateway as the hosted environments instead of a scripted stand-in. Without the
+ * function running the call fails visibly; it does not silently fall back to canned
+ * answers, because a demo answer that looks real is worse than an honest error.
  */
 export function derivedAiEndpoint(supabaseUrl: string | null): string | null {
   if (!supabaseUrl) return null;
   try {
     const url = new URL(supabaseUrl);
-    if (url.protocol !== 'https:' || !url.hostname.endsWith('.supabase.co')) return null;
+    const hosted = url.protocol === 'https:' && url.hostname.endsWith('.supabase.co');
+    const loopback =
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+    if (!hosted && !loopback) return null;
     return `${url.origin}/functions/v1/ai`;
   } catch {
     return null;

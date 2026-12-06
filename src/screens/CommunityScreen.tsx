@@ -6,14 +6,12 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { useCommunity } from '@/community/CommunityProvider';
 import { FILTERS, seededAuthor } from '@/data/community';
 import { useLocale } from '@/i18n/LocaleProvider';
-import { initialsOf } from '@/lib/initials';
 import { Composer } from '@/components/community/Composer';
 import { ForYou } from '@/components/community/ForYou';
 import { GuidelinesSheet } from '@/components/community/Moderation';
 import { PostCard } from '@/components/community/PostCard';
 import { StoryRow, StoryViewer } from '@/components/community/Stories';
 import { ThreadView } from '@/components/community/ThreadView';
-import { useSession } from '@/session/SessionProvider';
 
 /**
  * The Community tab: what nearby farmers are asking, and what they have learned.
@@ -26,7 +24,6 @@ import { useSession } from '@/session/SessionProvider';
  */
 export function CommunityScreen() {
   const { t } = useLocale();
-  const { account } = useSession();
   const {
     status,
     retry,
@@ -75,9 +72,13 @@ export function CommunityScreen() {
   const isAll = filter === 'all' || filter === 'for_you';
 
   return (
-    <div className="flex min-h-full flex-col px-4 pt-4">
+    <div className="flex min-h-full flex-col px-4 pt-4 pb-4">
       <header className="flex items-center justify-between gap-3">
         <h1 className="text-title">{t('community.title')}</h1>
+        {/* Both of the feed's actions sit here, at the top: writing a post is
+            the screen's one primary action, and the rules sit beside it. It used
+            to float over the feed at the bottom, where it covered whatever the
+            farmer had scrolled to — including the rules notice it sat on top of. */}
         <div className="flex shrink-0 items-center gap-2">
           <GuidelinesSheet>
             <button
@@ -88,9 +89,14 @@ export function CommunityScreen() {
               <ShieldCheck className="size-5" aria-hidden />
             </button>
           </GuidelinesSheet>
-          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-brand text-caption font-medium text-brand-foreground">
-            {initialsOf(account?.name ?? t('farmer.guestName'))}
-          </span>
+          <button
+            type="button"
+            aria-label={t('community.composeAria')}
+            onClick={() => setSheet('post')}
+            className="grid size-10 place-items-center rounded-full bg-brand text-brand-foreground motion-safe:transition-transform motion-safe:active:scale-95"
+          >
+            <Plus className="size-5" aria-hidden />
+          </button>
         </div>
       </header>
 
@@ -204,19 +210,6 @@ export function CommunityScreen() {
           ))}
         </ul>
       ) : null}
-
-      {/* Held on the tab bar rather than in the shell, so it only appears where it
-          belongs. */}
-      <div className="sticky bottom-4 z-10 mt-auto flex justify-end pt-4">
-        <button
-          type="button"
-          aria-label={t('community.composeAria')}
-          onClick={() => setSheet('post')}
-          className="grid size-13 place-items-center rounded-full bg-brand text-brand-foreground shadow-lg"
-        >
-          <Plus className="size-6" aria-hidden />
-        </button>
-      </div>
 
       <Sheet open={sheet === 'post'} onOpenChange={(next) => setSheet(next ? 'post' : null)}>
         <SheetContent side="bottom" className="mx-auto max-h-[85dvh] w-full max-w-[430px] overflow-y-auto">

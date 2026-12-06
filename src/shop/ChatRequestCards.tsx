@@ -403,14 +403,14 @@ function RequestDetail({ item, onClose }: { item: RequestItem; onClose: () => vo
     <div
       role="presentation"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 px-4 pb-6"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-950/60 px-4 pb-6"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('chat.request.details')}
         onClick={(event) => event.stopPropagation()}
-        className="max-h-[88dvh] w-full max-w-[430px] overflow-y-auto rounded-xl bg-card p-4 shadow-lg"
+        className="max-h-[88dvh] w-full max-w-[430px] overflow-y-auto rounded-xl border border-border bg-card p-4 shadow-2xl"
       >
         <div className="flex items-start justify-between gap-2">
           <p className="text-subheading">

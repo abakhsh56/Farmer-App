@@ -703,7 +703,7 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
           type="button"
           onClick={onBack}
           aria-label={t('common.back')}
-          className="-ms-1 grid size-9 shrink-0 place-items-center rounded-full text-foreground"
+          className="-ms-1 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 text-foreground backdrop-blur"
         >
           <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
         </button>

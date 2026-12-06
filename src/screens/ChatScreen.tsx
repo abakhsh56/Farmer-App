@@ -556,7 +556,7 @@ export function ChatScreen({
             type="button"
             aria-label={t('common.back')}
             onClick={chat.closeThread}
-            className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full"
+            className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
           >
             <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
           </button>
@@ -1271,14 +1271,14 @@ function MessageInfoSheet({
     <div
       role="presentation"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 px-4 pb-6"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-950/60 px-4 pb-6"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('chat.message.info')}
         onClick={(event) => event.stopPropagation()}
-        className="w-full max-w-[430px] rounded-xl bg-card p-4 shadow-lg"
+        className="w-full max-w-[430px] rounded-xl border border-border bg-card p-4 shadow-2xl"
       >
         <p className="text-subheading">{t('chat.message.info')}</p>
         <dl className="mt-3 space-y-2 text-body-sm">

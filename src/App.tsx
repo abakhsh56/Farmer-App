@@ -32,6 +32,7 @@ import { InterestsScreen } from '@/screens/InterestsScreen';
 import { LocationSearchScreen } from '@/screens/LocationSearchScreen';
 import { SearchScreen } from '@/screens/SearchScreen';
 import { ProfileScreen } from '@/screens/ProfileScreen';
+import { ProfileSettingsScreen } from '@/screens/ProfileSettingsScreen';
 import { AssistantScreen } from '@/screens/AssistantScreen';
 import { ScanScreen } from '@/screens/ScanScreen';
 import { DealerDetailScreen } from '@/screens/DealerDetailScreen';
@@ -72,6 +73,9 @@ type View =
   | 'tabs'
   | 'notifications'
   | 'profile'
+  /* The farmer's own record — name, number, photo, language, crop, area —
+     pushed from Profile, and returnable to it. */
+  | 'settings'
   | 'interests'
   | 'alerts'
   | 'review'
@@ -535,6 +539,17 @@ function Shell() {
             }}
             onOpenOrders={() => setView('orders')}
             onOpenCreditScore={() => setView('creditScore')}
+            onOpenSettings={() => setView('settings')}
+          />
+        ) : null}
+
+        {view === 'settings' ? (
+          <ProfileSettingsScreen
+            onBack={() => setView('profile')}
+            onOpenLocationSearch={() => {
+              setLocationReturn('settings');
+              setView('locationSearch');
+            }}
           />
         ) : null}
 
@@ -673,7 +688,6 @@ function Shell() {
               onBack={closeDetail}
               onOpenChat={openThread}
               onOpenProduct={openProduct}
-              onOpenCart={() => setView('cart')}
             />
           ) : (
             <ProductDetailScreen
@@ -681,7 +695,6 @@ function Shell() {
               dealerId={detail.dealerId}
               onBack={closeDetail}
               onOpenDealer={openDealer}
-              onOpenChat={openThread}
               onBuyProduct={({ dealerId, shopName, productId }) =>
                 openBuy({ dealerId, shopName, initialProductId: productId ?? null }, 'tabs')
               }

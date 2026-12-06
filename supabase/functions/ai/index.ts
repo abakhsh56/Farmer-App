@@ -914,7 +914,12 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
         content:
           'You are a plant pathologist. You describe what you see and you never recommend a chemical.',
       },
-      { role: 'user', content: userContent as unknown as string },
+      {
+        role: 'user',
+        content: userContent as Array<
+          { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+        >,
+      },
     ],
     { json: true, maxTokens: 400, timeoutMs: 25_000, maxAttempts: 2 },
   );
