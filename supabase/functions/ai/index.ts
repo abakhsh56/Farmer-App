@@ -229,6 +229,62 @@ function confidenceFor(hits: KnowledgeHit[], context: AiContext): number {
  * is the one place the turns are accepted, so a device cannot send something a
  * prompt builder would later trust as a role it did not have.
  */
+/*
+ * The crop a free-text label names, when it names one of the app's crops.
+ *
+ * Only used to compare what the model says it sees against the crop the farmer
+ * chose; anything unrecognised returns null so an unusual answer does not itself
+ * become a refusal.
+ */
+function cropOf(label: string): string | null {
+  const text = label.toLowerCase();
+  if (/\bmaize\b|\bcorn\b/.test(text)) return 'maize';
+  for (const crop of ['cotton', 'wheat', 'rice'] as const) {
+    if (text.includes(crop)) return crop;
+  }
+  return null;
+}
+
+/**
+ * Names the crop in the photograph, or null when it cannot.
+ *
+ * A deliberately separate, short question: no disease list, no crop offered by
+ * the caller, so the answer is not steered towards the farmer's selection. It
+ * returns 'other' as null as well — a plant that is none of the four is not a
+ * crop-identification failure, it is simply not one of ours.
+ */
+async function identifyCrop(rawImage: string): Promise<string | null> {
+  const content: Array<Record<string, unknown>> = [
+    {
+      type: 'text',
+      text: 'Which crop plant is in this photo? Answer only with cotton, wheat, rice, maize or other.',
+    },
+  ];
+  if (rawImage.startsWith('data:image/')) {
+    content.push({ type: 'image_url', image_url: { url: rawImage } });
+  }
+  const reply = await complete(
+    [
+      {
+        role: 'system',
+        content:
+          'You identify crop plants. Reply as JSON: {"crop": "cotton"|"wheat"|"rice"|"maize"|"other"}.',
+      },
+      {
+        role: 'user',
+        content: content as Array<
+          { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+        >,
+      },
+    ],
+    { json: true, maxTokens: 30, timeoutMs: 15_000, maxAttempts: 2 },
+  );
+  if (!reply.ok) return null;
+  const parsed = parseJsonObject(reply.text);
+  const named = typeof parsed?.crop === 'string' ? parsed.crop : '';
+  return cropOf(named);
+}
+
 function usableHistory(value: unknown): Array<{ role: 'farmer' | 'assistant'; text: string }> {
   if (!Array.isArray(value)) return [];
   const turns: Array<{ role: 'farmer' | 'assistant'; text: string }> = [];
@@ -878,9 +934,27 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
   const farmer = await loadFarmerContext(controlClient);
   const farmerPrompt = buildFarmerPrompt(farmer, 'crop disease diagnosis');
   const trusted = trustedContext(farmerPrompt, clean(context.cropCode, 40));
+  /*
+   * The crop the farmer picked on the scan screen, not one inferred from the
+   * profile.
+   *
+   * `trustedContext` is right for a chat question: a device must not assert a
+   * stage or a district. But on the scan screen the crop is a deliberate choice
+   * in the form, and dropping it because it is not one of the profile's crops
+   * meant a rice photo was offered maize diseases. Only crops the table knows are
+   * accepted, so nothing arbitrary reaches the classifier.
+   */
+  const requestedCrop = clean(context.cropCode, 40).toLowerCase();
+  const scanCropChoice =
+    requestedCrop === 'maize' || requestedCrop === 'corn'
+      ? 'maize'
+      : ['cotton', 'wheat', 'rice'].includes(requestedCrop)
+        ? requestedCrop
+        : null;
+  const chosenCrop = scanCropChoice ?? trusted.cropCode;
   const effective: AiContext = {
     language,
-    ...(trusted.cropCode ? { cropCode: trusted.cropCode } : {}),
+    ...(chosenCrop ? { cropCode: chosenCrop } : {}),
     ...(trusted.cropStage ? { cropStage: trusted.cropStage } : {}),
     ...(trusted.district ? { district: trusted.district } : {}),
   };
@@ -910,6 +984,23 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
     (entry) => entry.className,
   );
 
+  /*
+   * What crop is really in the photo, asked before anything is named.
+   *
+   * Two simpler designs both failed on a rice leaf submitted as cotton. Offering
+   * only cotton classes made the model answer "Cotton pink bollworm" at 88%;
+   * offering every class made it name cotton diseases for the same leaf. Asking
+   * the crop as its own question, with no hint about the farmer's choice and
+   * nothing to sell, is the check that catches a wrong crop before a spray is
+   * recommended. If the check itself fails, the scan continues — a flaky model
+   * must not turn into a dead screen.
+   */
+  const detectedCrop = await identifyCrop(rawImage);
+  const cropMismatch =
+    Boolean(scanCrop) &&
+    detectedCrop !== null &&
+    (detectedCrop === 'maize' ? 'corn' : detectedCrop) !== scanCrop;
+
   const isDataUrl = rawImage.startsWith('data:image/');
   const userContent: Array<Record<string, unknown>> = [
     {
@@ -926,6 +1017,7 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
         `Choose the single best fit from these approved classes: ${candidateList.join(', ')}.`,
         'Reply as JSON: {"class_name": string, "problem": string, "symptoms": string[], "confidence": number, "is_agriculture": boolean}.',
         'class_name must be copied exactly from the list. Use \"\" when nothing in the list fits — do not invent one.',
+        'confidence is an integer from 0 to 100.',
         'Set is_agriculture false if the image is not a plant. Do not name any pesticide, dose or product.',
       ].join('\n'),
     },
@@ -1015,6 +1107,31 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
   }
 
   /*
+   * A photo of another crop must never become a confident diagnosis.
+   *
+   * With the candidates restricted to the chosen crop, a rice leaf submitted as
+   * cotton came back as "Cotton pink bollworm" at 88% with a stockist link: the
+   * most dangerous answer this screen can give, because the farmer would spray
+   * for a pest that is not there. A crop mismatch therefore stops with no name,
+   * no treatment and no product.
+   */
+  if (cropMismatch) {
+    outcome = 'ok';
+    errorCode = 'crop_mismatch';
+    await finish();
+    const wrongCrop: AiScanResult = {
+      gate: 'not_covered',
+      diagnosis: null,
+      confidence: 0,
+      uncertaintyKey: 'scan.notCovered.title',
+      citations: [],
+      escalate: true,
+      ...(requestId ? { requestId } : {}),
+    };
+    return json(wrongCrop);
+  }
+
+  /*
    * No approved entry means no diagnosis and no treatment.
    *
    * The old path let any sentence through to keyword retrieval, so a wrong
@@ -1068,7 +1185,12 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
 
   const modelConfidence =
     typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
-      ? Math.max(0, Math.min(100, Math.round(parsed.confidence)))
+      ? /* Models answer on a 0–1 scale as often as 0–100; reading 0.78 as one
+           percent is how an honest answer looked worthless. */
+        Math.max(
+          0,
+          Math.min(100, Math.round(parsed.confidence <= 1 ? parsed.confidence * 100 : parsed.confidence)),
+        )
       : 50;
   // Blended, then capped by evidence: a confident model over a thin retrieval
   // does not produce a confident app.
