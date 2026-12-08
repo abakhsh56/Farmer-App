@@ -25,6 +25,7 @@
 import type {
   AiAnswer,
   AiContext,
+  AiFeedbackReason,
   AiProvider,
   AiScanResult,
   AnalyticsProvider,
@@ -630,12 +631,30 @@ export class RemoteAiProvider implements AiProvider {
     return token ? { Authorization: `Bearer ${token}` } : {};
   }
 
+  /**
+   * The id the gateway keys feedback and duplicate protection on.
+   *
+   * The client chooses it and sends it *with* the request, because the gateway
+   * only echoes back an id it was given — it will not invent one. A diagnosis
+   * sent without this came back with nothing to rate, so the feedback endpoint
+   * could never be told which answer was wrong.
+   */
+  private newRequestId(): string {
+    const uuid = globalThis.crypto?.randomUUID?.();
+    if (uuid) return uuid;
+    return `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  }
+
   async ask(question: string, context: AiContext): Promise<AiAnswer> {
     return this.post<AiAnswer>('/ask', { question, context });
   }
 
   async diagnose(imageRef: string, context: AiContext): Promise<AiScanResult> {
-    return this.post<AiScanResult>('/diagnose', { imageRef, context });
+    return this.post<AiScanResult>('/diagnose', {
+      imageRef,
+      context,
+      requestId: this.newRequestId(),
+    });
   }
 
   /**
@@ -646,7 +665,7 @@ export class RemoteAiProvider implements AiProvider {
   async feedback(
     requestId: string,
     helpful: boolean,
-    reason?: 'incorrect' | 'unsafe' | 'unclear' | 'other',
+    reason?: AiFeedbackReason,
   ): Promise<void> {
     await this.post<{ ok: true }>('/feedback', { requestId, helpful, ...(reason ? { reason } : {}) });
   }

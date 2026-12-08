@@ -404,6 +404,15 @@ export type AiAnswer = {
   metadata?: AiAnswerMetadata;
 };
 
+/**
+ * Why an answer was rated unhelpful.
+ *
+ * A closed set rather than free text: the gateway stores the reason code beside
+ * the request it belongs to, and "the diagnosis was wrong" and "the photo was
+ * not of the problem" have to be distinguishable in that record.
+ */
+export type AiFeedbackReason = 'incorrect' | 'unsafe' | 'unclear' | 'other';
+
 export type AiScanResult = {
   gate: AiGate;
   diagnosis: string | null;
@@ -429,6 +438,15 @@ export interface AiProvider {
   ask(question: string, context: AiContext): Promise<AiAnswer>;
   /** Image diagnosis. `imageRef` is a media asset id or a data URL. */
   diagnose(imageRef: string, context: AiContext): Promise<AiScanResult>;
+  /**
+   * Rates one answer, keyed by the `requestId` that came back with it.
+   *
+   * Separate from the answer call on purpose: a rating that failed must never
+   * hide or change the advice the farmer already received. An answer without a
+   * request id cannot be rated at all, which is why a screen offers the buttons
+   * only when one is present rather than sending into the void.
+   */
+  feedback(requestId: string, helpful: boolean, reason?: AiFeedbackReason): Promise<void>;
 }
 
 /**

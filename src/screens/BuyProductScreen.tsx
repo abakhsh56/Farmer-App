@@ -1,5 +1,5 @@
 import { Check, ChevronLeft, Mic, Minus, Package, Plus, ShieldCheck, Trash2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { EmptyState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
@@ -36,6 +36,15 @@ export type BuyProductTarget = {
   shopName: string;
   /** A product the farmer tapped, preselected in the basket. */
   initialProductId?: string | null;
+  /**
+   * The product the farmer did *not* tap — the one a diagnosis named.
+   *
+   * A verdict knows the canonical product, never a shop's listing id, and a shop
+   * is only asked for its own rows when this screen opens. So the match is made
+   * once its shelf is read, rather than skipped: this is what makes "Order" on a
+   * treatment land on the right line instead of on a menu of everything.
+   */
+  initialCanonicalProductId?: string | null;
   /** The basket of a completed order, for Buy again. */
   initialLines?: OrderLine[];
   /** Editing a request the shop has not answered yet. */
@@ -121,6 +130,20 @@ export function BuyProductScreen({
         : line;
     });
   }, [editing, products.data]);
+
+  /* The treatment in the basket, once the shop that sells it has answered. */
+  const canonicalToPreselect = target.initialCanonicalProductId ?? null;
+  const preselected = useRef(false);
+  useEffect(() => {
+    if (!canonicalToPreselect || preselected.current) return;
+    const match = products.data.find(
+      (product) => product.canonicalProductId === canonicalToPreselect,
+    );
+    if (!match) return;
+    preselected.current = true;
+    if ((match.unitPrice ?? 0) <= 0) return;
+    setQuantity((current) => (Object.keys(current).length > 0 ? current : { [match.id]: 1 }));
+  }, [canonicalToPreselect, products.data]);
 
   const rows = editing ? editingLines : catalogue;
 

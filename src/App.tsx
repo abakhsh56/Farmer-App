@@ -19,6 +19,7 @@ import {
   OnboardingFlow,
 } from '@/onboarding/OnboardingFlow';
 import { ServicesProvider, type Services } from '@/services/registry';
+import { setScreen } from '@/services/telemetry';
 import { SessionProvider } from '@/session/SessionProvider';
 import { SpeechProvider } from '@/speech/SpeechProvider';
 import { ThemeProvider } from '@/theme/ThemeProvider';
@@ -397,6 +398,17 @@ function Shell() {
   /* The bell's sheet asks for the full list; the shell is what can open a screen. */
   useEffect(() => onNotificationScreen(() => setView('notifications')), []);
 
+  /*
+   * What the farmer is looking at, for the owner's dashboard.
+   *
+   * The shell already owns the one piece of state that answers this, so the
+   * instrumentation is here rather than in sixteen screens. Screen names are
+   * identifiers from our own code, never text a farmer typed.
+   */
+  useEffect(() => {
+    setScreen(view === 'tabs' ? tab : view);
+  }, [view, tab]);
+
   /**
    * Opening a conversation from a dealer row, the chat list or the Scan result
    * lands on Chat with it already open — the same destination, whichever door the
@@ -668,14 +680,26 @@ function Shell() {
         {/* The camera flow, pushed from the Home card's *Crop check* row. Its own
             Back leaves the flow; *View dealers* leaves it too, and lands on the
             tab the treatment points at rather than on Home. */}
-        {view === 'scan' ? (
-          <ScanScreen
-            onBack={() => setView('tabs')}
-            onOpenDealers={() => {
-              setView('tabs');
-              setTab('dealers');
-            }}
-          />
+        {/*
+          Hidden rather than unmounted while the order form sits on top of it.
+
+          "Order" from a verdict opens the shop's shelf with the treatment in the
+          basket; unmounting the scan would have made Back land on an empty
+          camera, losing the diagnosis the farmer was acting on.
+        */}
+        {view === 'scan' || (view === 'buyProduct' && buyReturn === 'scan') ? (
+          <div hidden={view !== 'scan'}>
+            <ScanScreen
+              onBack={() => setView('tabs')}
+              onOpenDealers={() => {
+                setView('tabs');
+                setTab('dealers');
+              }}
+              onOrder={({ dealerId, shopName, canonicalProductId }) =>
+                openBuy({ dealerId, shopName, initialCanonicalProductId: canonicalProductId }, 'scan')
+              }
+            />
+          </div>
         ) : null}
 
         {/* Whatever is on top of the detail trail: a shop in full, or one

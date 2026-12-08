@@ -278,7 +278,7 @@ export const en = {
 
   // ── scan call to action ──────────────────────────────────────────────────
   'scanCta.title': 'Crop check',
-  'scanCta.offline': 'Works without internet',
+  'scanCta.offline': 'Take a photo, get advice',
 
   // ── credit ───────────────────────────────────────────────────────────────
   'credit.title': 'My credit',
@@ -775,6 +775,9 @@ export const en = {
   'scan.assistant': 'Crop Assistant',
   'scan.analyzed': 'Analyzed just now',
   'scan.photoAlt': 'Your photo of the affected leaf',
+  'scan.result.problem': 'What the photo shows',
+  'scan.error.photo': 'The photo could not be prepared. Try another one.',
+  'scan.error.failed': 'The photo could not be checked just now. Try again.',
   'scan.diagnosis': 'Pink Bollworm · {percent}% match',
   'scan.diagnosisBody':
     'I can see leaf curling and small entry holes on the boll. This matches early-stage pink bollworm damage on cotton.',
@@ -1160,6 +1163,7 @@ export const en = {
   'notification.insight.title': 'Crop advice',
   'notification.open': 'Open',
   'notifications.openAll': 'See all notifications',
+  'notifications.fromFarmer': 'From Farmer',
   'notifications.today': 'Today',
   'notifications.yesterday': 'Yesterday',
   'notifications.week': 'This week',
@@ -1212,6 +1216,11 @@ export const en = {
     'From the approved source: scouting is the first step, and treatment follows only if you find the pest. The full guidance is in the {source} advisory for this crop.',
   'scan.answer.retrieval': 'Published guidance only · the AI model is unavailable',
   'scan.answer.model': 'AI-assisted, grounded in the sources below',
+  'scan.feedback.prompt': 'Was this diagnosis right?',
+  'scan.feedback.helpful': 'Yes, helpful',
+  'scan.feedback.notThis': 'Not this',
+  'scan.feedback.thanks': 'Thanks. This helps correct the answer.',
+  'scan.feedback.failed': 'Feedback could not be sent. Try again.',
   'scan.answer.local': 'A farming question was recognised, but no live answer was returned.',
   'scan.sources.title': 'Sources',
   'scan.sources.verified': 'Source-verified',
@@ -1235,6 +1244,8 @@ export const en = {
   'scan.notCovered.body':
     'This is not covered by the approved agricultural sources, so the assistant will not guess. A verified expert can answer.',
   'scan.product.chain': 'Problem → approved treatment → product → live stock',
+  'scan.product.dealers': '{count} nearby dealer(s) list it',
+  'scan.product.order': 'Order',
   'scan.product.evidence': 'Registered with the Department of Plant Protection · Reg. No. {number}',
   'scan.product.live': '{dealer} · {km} km · {price}',
   'scan.product.stockTime': 'Stock updated {time}',
@@ -2175,7 +2186,7 @@ const urBase = {
   'weather.alert': 'اس ہفتے وزیرآباد میں گلابی سنڈی کا خطرہ زیادہ ہے',
 
   'scanCta.title': 'اپنی فصل دیکھیں',
-  'scanCta.offline': 'انٹرنیٹ کے بغیر بھی کام کرتا ہے',
+  'scanCta.offline': 'تصویر لیں، مشورہ لیں',
 
   'credit.title': 'میرا ادھار',
   'credit.ledger': 'کھاتہ دیکھیں',
@@ -2607,6 +2618,9 @@ const urBase = {
   'scan.assistant': 'فصل کا معاون',
   'scan.analyzed': 'ابھی تجزیہ ہوا',
   'scan.photoAlt': 'متاثرہ پتے کی آپ کی تصویر',
+  'scan.result.problem': 'تصویر میں کیا نظر آتا ہے',
+  'scan.error.photo': 'تصویر تیار نہیں ہو سکی۔ دوسری تصویر آزمائیں۔',
+  'scan.error.failed': 'اس وقت تصویر چیک نہیں ہو سکی۔ دوبارہ کوشش کریں۔',
   'scan.diagnosis': 'گلابی سنڈی · {percent}٪ مطابقت',
   'scan.diagnosisBody':
     'پتے مڑ رہے ہیں اور ٹنڈے پر چھوٹے سوراخ نظر آ رہے ہیں۔ یہ کپاس پر گلابی سنڈی کے شروع کے حملے سے ملتا ہے۔',
@@ -2963,6 +2977,7 @@ const urBase = {
   'notification.insight.title': 'فصل کی صلاح',
   'notification.open': 'کھولیں',
   'notifications.openAll': 'تمام اطلاعات دیکھیں',
+  'notifications.fromFarmer': 'فارمر کی جانب سے',
   'notifications.today': 'آج',
   'notifications.yesterday': 'کل',
   'notifications.week': 'اس ہفتے',
@@ -3005,6 +3020,11 @@ const urBase = {
     'منظور شدہ ذریعہ سے: پہلا قدم کھیت کا معائنہ ہے، دوا صرف اس صورت میں جب کیڑا ملے۔ پوری رہنمائی {source} کی اس فصل کے لیے ہدایت میں ہے۔',
   'scan.answer.retrieval': 'صرف شائع شدہ رہنمائی · اے آئی ماڈل دستیاب نہیں',
   'scan.answer.model': 'اے آئی کی معاونت، نیچے دیے گئے ذرائع سے',
+  'scan.feedback.prompt': 'کیا یہ تشخیص درست تھی؟',
+  'scan.feedback.helpful': 'جی ہاں، مفید',
+  'scan.feedback.notThis': 'یہ نہیں',
+  'scan.feedback.thanks': 'شکریہ۔ اس سے جواب درست کرنے میں مدد ملے گی۔',
+  'scan.feedback.failed': 'فیڈبیک نہیں بھیجا جا سکا۔ دوبارہ کوشش کریں۔',
   'scan.answer.local': 'زرعی سوال سمجھا گیا، مگر کوئی لائیو جواب نہیں ملا۔',
   'scan.sources.title': 'ذرائع',
   'scan.sources.verified': 'ذریعے سے تصدیق شدہ',
@@ -3027,6 +3047,8 @@ const urBase = {
   'scan.notCovered.body':
     'یہ منظور شدہ زرعی ذرائع میں نہیں، اس لیے معاون اندازہ نہیں لگائے گا۔ تصدیق شدہ ماہر جواب دے سکتا ہے۔',
   'scan.product.chain': 'مسئلہ → منظور شدہ علاج → پروڈکٹ → موجود اسٹاک',
+  'scan.product.dealers': '{count} قریبی ڈیلر کے پاس موجود ہے',
+  'scan.product.order': 'آرڈر کریں',
   'scan.product.evidence': 'محکمہ پودوں کے تحفظ میں رجسٹرڈ · رجسٹریشن نمبر {number}',
   'scan.product.live': '{dealer} · {km} کلومیٹر · {price}',
   'scan.product.stockTime': 'اسٹاک {time} اپ ڈیٹ',
