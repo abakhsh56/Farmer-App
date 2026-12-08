@@ -431,6 +431,13 @@ describe('scan', () => {
     /* A diagnosis is a candidate, not a fact: the entry it rests on is named. */
     expect(screen.getByText('cotton-pink-bollworm')).toBeInTheDocument();
 
+    /* The approved entry's own signs, cause and treatment, so the diagnosis can
+       be checked against the plant rather than taken on trust. */
+    expect(screen.getByText('What to look for')).toBeInTheDocument();
+    expect(screen.getByText(/Small holes in bolls/)).toBeInTheDocument();
+    expect(screen.getByText('Why it happens')).toBeInTheDocument();
+    expect(screen.getByText('What the approved guidance says')).toBeInTheDocument();
+
     /* The verdict can be answered back. "Not this" is one tap and it must reach
        the provider, not only change the screen — that is the signal a wrong
        diagnosis is ever noticed by. */

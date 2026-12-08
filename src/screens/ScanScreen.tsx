@@ -511,6 +511,45 @@ export function ScanScreen({
             </>
           ) : null}
 
+          {/* The entry's own words, so the farmer can check the diagnosis against
+              the plant in front of them instead of trusting a sentence. */}
+          {result.symptoms && result.symptoms.length > 0 ? (
+            <>
+              <p className="mt-3 text-overline text-muted-foreground uppercase">
+                {t('scan.result.symptoms')}
+              </p>
+              <ul className="mt-1 space-y-1">
+                {result.symptoms.map((line) => (
+                  <li key={line} className="flex gap-1.5 text-body-sm leading-snug">
+                    <span aria-hidden>·</span>
+                    <span className="min-w-0">{line}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+
+          {result.explanation ? (
+            <>
+              <p className="mt-3 text-overline text-muted-foreground uppercase">
+                {t('scan.result.why')}
+              </p>
+              <p className="mt-1 text-body-sm leading-relaxed">{result.explanation}</p>
+            </>
+          ) : null}
+
+          {result.treatment ? (
+            <>
+              <p className="mt-3 text-overline text-muted-foreground uppercase">
+                {t('scan.result.treatment')}
+              </p>
+              <p className="mt-1 text-body-sm leading-relaxed">{result.treatment}</p>
+              {result.guidanceSource ? (
+                <p className="mt-1 text-caption text-muted-foreground">{result.guidanceSource}</p>
+              ) : null}
+            </>
+          ) : null}
+
           <p className="mt-2 text-caption leading-relaxed text-muted-foreground">
             {t('scan.confidence.body', { percent: result.confidence })}
           </p>

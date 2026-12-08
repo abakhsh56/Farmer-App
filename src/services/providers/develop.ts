@@ -797,6 +797,17 @@ export class DevelopmentAiProvider implements AiProvider {
         registrationNo: 'DPP-PK-2019-0431',
         listingDealerIds: ['ali-traders', 'kisan-store'],
       },
+      symptoms: [
+        'Small holes in bolls; pink larvae feed inside the boll',
+        'Bolls rot, open early or drop off',
+        'Lint is stained and damaged',
+      ],
+      explanation:
+        'Pink bollworm moth larvae bore into young bolls and feed on the lint inside.',
+      treatment:
+        'Use pheromone traps, destroy leftover bolls after harvest, and spray only on a local officer’s advice at the label dose.',
+      guidanceSource:
+        'Public plant-pathology guidance (CABI Plantwise, Punjab Agriculture Department)',
       citations: [
         { kind: 'knowledge', label: 'cotton-pink-bollworm', version: 3 },
         { kind: 'crop_fact', label: 'cotton, flowering' },

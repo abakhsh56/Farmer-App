@@ -419,6 +419,20 @@ export type AiScanResult = {
   confidence: number;
   /** The uncertainty sentence the UI must show above the answer. */
   uncertaintyKey: MessageKey | null;
+  /**
+   * What the approved entry says to look for, in the farmer's language.
+   *
+   * These four fields are the entry's own words, not the model's: the model picks
+   * which entry the photo shows, and the published guidance is what the farmer
+   * reads. That is what keeps a diagnosis and its treatment from disagreeing.
+   */
+  symptoms?: string[];
+  /** Why it happens, in one sentence. */
+  explanation?: string | null;
+  /** The approved guidance's treatment line. Never a product name. */
+  treatment?: string | null;
+  /** Where that guidance comes from, stated beside it. */
+  guidanceSource?: string | null;
   /** Product evidence chain: canonical product plus where to buy it. */
   product?: {
     canonicalId: string;
