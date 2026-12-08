@@ -52,6 +52,7 @@ import {
   validateGeneratedAnswer,
   validateGeneralAnswer,
 } from '../_shared/aiGuard.ts';
+import { DISEASES, diseasesForCrop, findDisease } from './_shared/diseases.ts';
 import {
   claimAiRequest,
   finishAiRequest,
@@ -891,14 +892,40 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
     return fail('Image diagnosis is temporarily unavailable.', 503);
   }
 
+  /*
+   * The classes the model may choose between.
+   *
+   * Scoped to the farmer's crop when the gateway knows it: a cotton photo cannot
+   * be labelled as a tomato disease, and a short list is easier to choose from
+   * well than forty-four names. With no crop, the whole approved set is offered.
+   */
+  /*
+   * The app calls the crop `maize`; the PlantVillage table calls it `corn`.
+   * Without this alias the crop filter rejected every maize entry and the screen
+   * said "not covered" for a crop the table covers.
+   */
+  const scanCrop = effective.cropCode === 'maize' ? 'corn' : (effective.cropCode ?? null);
+  const cropCandidates = scanCrop ? diseasesForCrop(scanCrop) : [];
+  const candidateList = (cropCandidates.length > 0 ? cropCandidates : DISEASES).map(
+    (entry) => entry.className,
+  );
+
   const isDataUrl = rawImage.startsWith('data:image/');
   const userContent: Array<Record<string, unknown>> = [
     {
       type: 'text',
       text: [
-        'Describe what is visible on this crop leaf or plant, and name the most likely problem.',
+        'Describe what is visible on this crop leaf or plant.',
         `Crop: ${effective.cropCode ?? 'unknown'}, stage: ${effective.cropStage ?? 'unknown'}.`,
-        'Reply as JSON: {"problem": string, "symptoms": string[], "confidence": number, "is_agriculture": boolean}.',
+        /*
+         * The answer is a choice from the app's own approved entries, not free
+         * text. Free text had to be matched back afterwards by keyword, so a
+         * correct observation that the ranker placed second became a different
+         * disease — the single largest source of wrong diagnoses.
+         */
+        `Choose the single best fit from these approved classes: ${candidateList.join(', ')}.`,
+        'Reply as JSON: {"class_name": string, "problem": string, "symptoms": string[], "confidence": number, "is_agriculture": boolean}.',
+        'class_name must be copied exactly from the list. Use \"\" when nothing in the list fits — do not invent one.',
         'Set is_agriculture false if the image is not a plant. Do not name any pesticide, dose or product.',
       ].join('\n'),
     },
@@ -953,6 +980,23 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
 
   const isAgriculture = parsed.is_agriculture !== false;
   const problem = safeDiagnosisLabel(parsed.problem);
+  /*
+   * The class the model chose, resolved against the approved entries.
+   *
+   * `findDisease` accepts a PlantVillage label, a plain disease name or an alias,
+   * so a model that answers "pink bollworm" instead of the label still lands on
+   * the curated entry. It is only accepted for the crop that was photographed: a
+   * cotton leaf is never diagnosed as a tomato disease.
+   */
+  const chosenClass = typeof parsed.class_name === 'string' ? clean(parsed.class_name, 120) : '';
+  const matched = chosenClass ? findDisease(chosenClass) : null;
+  const curated =
+    matched && (!scanCrop || matched.crop === scanCrop) ? matched : null;
+  const diagnosisName = curated
+    ? language === 'ur'
+      ? curated.nameUr
+      : curated.nameEn
+    : problem;
 
   if (!isAgriculture) {
     outcome = 'ok';
@@ -970,15 +1014,23 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
     return json(offDomain);
   }
 
-  if (!problem) {
+  /*
+   * No approved entry means no diagnosis and no treatment.
+   *
+   * The old path let any sentence through to keyword retrieval, so a wrong
+   * description could still surface a published entry and a product underneath
+   * it. The model is now asked to choose from the approved classes; when it
+   * cannot, the honest answer is that this problem is not covered yet.
+   */
+  if (!curated) {
     outcome = 'ok';
-    errorCode = 'unsafe_diagnosis';
+    errorCode = problem ? 'unmapped_diagnosis' : 'unsafe_diagnosis';
     await finish();
     const uncovered: AiScanResult = {
       gate: 'not_covered',
-      diagnosis: null,
+      diagnosis: diagnosisName,
       confidence: 0,
-      uncertaintyKey: 'scan.uncertainty',
+      uncertaintyKey: problem ? 'scan.notCovered.title' : 'scan.uncertainty',
       citations: [],
       escalate: true,
       ...(requestId ? { requestId } : {}),
@@ -989,7 +1041,10 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
   // The description is matched against published entries; the product chain
   // comes from the knowledge row, never from the model.
   const client = adminClient();
-  const { hits } = await retrieveKnowledge(client, problem, {
+  /* Retrieved by the approved entry's own name, not by the model's sentence: the
+     sentence is a description now, and matching the diagnosis on it is what let a
+     second-best keyword become the answer. */
+  const { hits } = await retrieveKnowledge(client, curated.nameEn, {
     cropCode: effective.cropCode ?? null,
     district: effective.district ?? null,
     stage: effective.cropStage ?? null,
@@ -997,21 +1052,19 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
   });
   evidenceCount = hits.length;
 
-  if (hits.length === 0) {
-    outcome = 'ok';
-    errorCode = 'not_covered';
-    await finish();
-    const uncovered: AiScanResult = {
-      gate: 'not_covered',
-      diagnosis: problem,
-      confidence: 25,
-      uncertaintyKey: 'scan.notCovered.title',
-      citations: [],
-      escalate: true,
-      ...(requestId ? { requestId } : {}),
-    };
-    return json(uncovered);
-  }
+  /*
+   * The curated entry is the diagnosis; a knowledge row is what lets it carry
+   * citations and a product.
+   *
+   * The two tables are not the same size — the knowledge base holds a handful of
+   * diseases today — so an entry without a row is still answered from its own
+   * approved guidance, and simply says nothing a source has not verified.
+   */
+  const curatedSlug = curated.key.replace(/_/g, '-');
+  const backing = hits.find(
+    (hit) => hit.slug === curatedSlug || findDisease(hit.title)?.key === curated.key,
+  );
+  const ordered = backing ? [backing] : [];
 
   const modelConfidence =
     typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
@@ -1019,13 +1072,20 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
       : 50;
   // Blended, then capped by evidence: a confident model over a thin retrieval
   // does not produce a confident app.
-  const confidence = Math.round(Math.min(88, modelConfidence * 0.4 + confidenceFor(hits, effective) * 0.6));
+  /*
+   * Blended only when a published row stands behind the answer. Without one the
+   * confidence may not exceed the uncertainty line: the entry is approved
+   * guidance, but nothing was matched against a source row for this photo.
+   */
+  const confidence = backing
+    ? Math.round(Math.min(88, modelConfidence * 0.4 + confidenceFor(ordered, effective) * 0.6))
+    : Math.min(60, modelConfidence);
 
-  const top = hits[0]!;
-  const product = confidence >= CONFIDENCE_THRESHOLD && top.evidenceTier === 'verified'
-    ? await productChain(client, top)
-    : undefined;
-  const citations = citationsFor(hits, effective, language);
+  const product =
+    backing && confidence >= CONFIDENCE_THRESHOLD && backing.evidenceTier === 'verified'
+      ? await productChain(client, backing)
+      : undefined;
+  const citations = backing ? citationsFor(ordered, effective, language) : [];
   citationCount = citations.length;
   outcome = 'ok';
   errorCode = null;
@@ -1033,9 +1093,13 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
 
   const result: AiScanResult = {
     gate: 'agriculture',
-    diagnosis: problem,
+    diagnosis: diagnosisName,
     confidence,
     uncertaintyKey: confidence < CONFIDENCE_THRESHOLD ? 'scan.uncertainty' : null,
+    symptoms: language === 'ur' ? curated.symptomsUr : curated.symptomsEn,
+    explanation: (language === 'ur' ? curated.causesUr : curated.causesEn).join(' '),
+    treatment: language === 'ur' ? curated.treatmentUr : curated.treatmentEn,
+    guidanceSource: curated.source,
     ...(product ? { product } : {}),
     citations,
     escalate: confidence < CONFIDENCE_THRESHOLD,

@@ -42,6 +42,7 @@ import { useServices } from '@/services/registry';
 import { distanceKmBetween } from '@/shop/geo';
 import { useShopApi } from '@/shop/ShopApiProvider';
 import { ownerFor, usePersistentDocument } from '@/services/persistence';
+import { toImageRef } from '@/scan/imageRef';
 import { useSession } from '@/session/SessionProvider';
 import { useSpeech } from '@/speech/SpeechProvider';
 import { recordingSupported, startRecording, type Recording } from '@/speech/record';
@@ -594,7 +595,21 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
     push(sent);
     setThinking(true);
 
-    const reply = await diagnosePhoto(url, deps());
+    let reply: AgentReply;
+    try {
+      /*
+       * A data URL, not this bubble's object URL. `blob:` means nothing outside
+       * this WebView, and the gateway only attaches the image for `data:image/…`
+       * — so sending the object URL asked the vision model to describe a photo it
+       * never received, and the answer was written from the prompt alone.
+       */
+      reply = await diagnosePhoto(await toImageRef(photo.blob), deps());
+    } catch {
+      toast.error(t('scan.error.photo'));
+      setThinking(false);
+      return;
+    }
+
     const outcome: Live = { kind: 'reply', reply };
     const answered = { id: turnId(), at: Date.now(), role: 'assistant' as const, ...summarise(outcome, t, locale) };
     live.current.set(answered.id, outcome);

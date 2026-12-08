@@ -7,6 +7,22 @@ import { markOnboardingComplete } from '@/onboarding/OnboardingFlow';
 import { createServices } from '@/services/registry';
 import type { AiAnswer, AiProvider } from '@/services/types';
 
+/*
+ * A photo is shrunk on the phone before it is sent. jsdom has no canvas, so the
+ * shrink hands the same bytes back: this file walks the flow, not the encoder.
+ */
+vi.mock('@/chat/compressImage', () => ({
+  compressImage: async (file: Blob) => ({
+    blob: file,
+    mimeType: 'image/jpeg',
+    width: 800,
+    height: 800,
+    originalBytes: file.size,
+    compressed: false,
+    passes: 0,
+  }),
+}));
+
 /** Long enough for a service read to land on a loaded machine. */
 const READY = { timeout: 4000 };
 
@@ -56,6 +72,20 @@ const withSignedInFarmer = (): void => {
 };
 
 beforeEach(() => {
+  /*
+   * jsdom has no object URLs, and every screen that holds a photo asks for one —
+   * the crop dialog for the picture it is framing, the scan for the bubble. The
+   * app's real URLs come from the WebView, so only the shape is stubbed here.
+   */
+  URL.createObjectURL = () => 'blob:test';
+  URL.revokeObjectURL = () => undefined;
+  /* Same story for the observer the framing stage measures itself with. */
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+
   // Locale and theme are persisted, so a test that switches either must not leak
   // into the next one.
   localStorage.clear();
@@ -371,37 +401,63 @@ describe('scan', () => {
     render(<App />);
 
     await userEvent.click(screen.getByRole('button', { name: /Crop check/ }));
-    await userEvent.click(screen.getByRole('button', { name: /Take a photo/ }));
-    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    /*
+     * The capture screen opens the phone's camera or gallery and does nothing else;
+     * a test has no camera, so the file goes straight into the input the two buttons
+     * would have opened, and framing is skipped because the crop runs on a canvas
+     * jsdom does not have.
+     */
+    const photo = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], 'leaf.jpg', {
+      type: 'image/jpeg',
+    });
+    await userEvent.upload(screen.getByLabelText('Choose from gallery'), photo);
+    await userEvent.click(await screen.findByRole('button', { name: 'Send without cropping' }, READY));
+
+    /* Which crop, then the verdict. The crop is named because the gateway only
+       speaks about a crop the farmer actually grows. */
+    expect(await screen.findByRole('radio', { name: /Cotton/ }, READY)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
 
-    expect(await screen.findByText('Crop Assistant', {}, { timeout: 3000 })).toBeInTheDocument();
-    expect(screen.getByText(/Pink Bollworm · 82% match/)).toBeInTheDocument();
-    /* The treatment, with its registration evidence and the live shop stock that
-       the matching chain ends at. */
-    expect(screen.getByText('Roundup herbicide · 1 litre')).toBeInTheDocument();
+    expect(await screen.findByText('Crop Assistant', {}, READY)).toBeInTheDocument();
+    /* The verdict is the gateway's, with the confidence it computed itself. */
+    expect(screen.getByText('Pink bollworm (گلابی سنڈی)')).toBeInTheDocument();
+    expect(screen.getByText(/Confidence 78%/)).toBeInTheDocument();
+    /* The treatment, its registration evidence, and where the chain actually ended:
+       the listings the product has, counted rather than invented as stock. */
+    expect(screen.getByText('Roundup')).toBeInTheDocument();
     expect(screen.getByText(/Reg\. No\. DPP-PK-2019-0431/)).toBeInTheDocument();
-    /*
-     * The live listing is the dealer service's, so the price here is the price on
-     * the shop's own page. Two copies of it used to exist — a fixture beside the
-     * treatment and the shop's product row — and they disagreed, which is the kind
-     * of contradiction a farmer cannot resolve.
-     */
-    expect(await screen.findByText(/Ali Traders · 1\.8 km · Rs\. 1,850/)).toBeInTheDocument();
-    expect(screen.getByText(/Green Agro Store · 3\.4 km · Rs\. 1,880/)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Order/ }).length).toBeGreaterThan(0);
+    /* A diagnosis is a candidate, not a fact: the entry it rests on is named. */
+    expect(screen.getByText('cotton-pink-bollworm')).toBeInTheDocument();
 
-    /*
-     * The conversation is not here any more. The scanner is a photo flow that
-     * ends in a verdict, and the proof is that the screen which used to end in a
-     * composer has no composer at all.
-     */
-    expect(screen.queryByPlaceholderText('Ask a follow-up question')).toBeNull();
+    /* The approved entry's own signs, cause and treatment, so the diagnosis can
+       be checked against the plant rather than taken on trust. */
+    expect(screen.getByText('What to look for')).toBeInTheDocument();
+    expect(screen.getByText(/Small holes in bolls/)).toBeInTheDocument();
+    expect(screen.getByText('Why it happens')).toBeInTheDocument();
+    expect(screen.getByText('What the approved guidance says')).toBeInTheDocument();
+
+    /* The verdict can be answered back. "Not this" is one tap and it must reach
+       the provider, not only change the screen — that is the signal a wrong
+       diagnosis is ever noticed by. */
+    await userEvent.click(screen.getByRole('button', { name: 'Not this' }));
+    expect(await screen.findByText('Thanks. This helps correct the answer.')).toBeInTheDocument();
+
+    /* And the treatment ends where it is useful: a shop that lists it, opening
+       the order form with this product already in the basket. */
+    await userEvent.click(
+      await screen.findByRole('button', { name: /Ali Traders/ }, READY),
+    );
+    expect(await screen.findByText(/Roundup × 1/, {}, READY)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByText('Pink bollworm (گلابی سنڈی)', {}, READY)).toBeInTheDocument();
+
     /* A pushed screen, so the tab bar is out of the way while it is open. */
     expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
 
-    // Back leaves the result for the start of the flow, and Back again leaves it.
-    await userEvent.click(screen.getByRole('button', { name: 'Back' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+    /* View dealers leaves the flow on the tab the treatment points at. */
+    await userEvent.click(screen.getByRole('button', { name: 'View dealers' }));
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }));
     await userEvent.click(screen.getByRole('tab', { name: 'Dealers' }));
 
@@ -467,6 +523,7 @@ describe('assistant', () => {
       diagnose: async () => {
         throw new Error('diagnosis is not used by this test');
       },
+      feedback: async () => {},
     };
     const services = createServices();
     services.ai = fakeAi;
@@ -533,6 +590,7 @@ describe('assistant', () => {
       diagnose: async () => {
         throw new Error('diagnosis is not used by this test');
       },
+      feedback: async () => {},
     };
     const services = createServices();
     services.ai = fakeAi;
@@ -578,6 +636,7 @@ describe('assistant', () => {
       diagnose: async () => {
         throw new Error('diagnosis is not used by this test');
       },
+      feedback: async () => {},
     };
     const services = createServices();
     services.ai = fakeAi;

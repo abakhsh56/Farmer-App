@@ -128,6 +128,15 @@ back for that state, it is one branch and one key.
   with it; *Works without internet* was kept because it is a real property of the
   flow, not decoration. `scanCta.body` and `quick.crop.note` were deleted.
 
+**Superseded 2026-12-08 — the row was telling the truth about a different
+screen.** *Works without internet* was true of the demonstration scanner, which
+read nothing. The Crop check is now a real `/ai/diagnose` call: the photo leaves
+the phone and the answer comes from the gateway, and the product rule is that AI
+diagnosis needs live connectivity (offline is read-caching, §§15). The note now
+says what is behind the row instead — *Take a photo, get advice*
+(`scanCta.offline`, both locales) — so the card no longer promises the one thing
+the flow cannot do. Layout, order and label are untouched.
+
 **Copy rules for a guest surface, decided here.**
 
 1. **Never the verb *sign in*, and never *account*.** The label names where the tile

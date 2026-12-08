@@ -1,142 +1,231 @@
-import { Camera, ChevronLeft, Image as ImageIcon, Leaf, ShieldAlert, Volume2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  Camera,
+  ChevronLeft,
+  Image as ImageIcon,
+  Leaf,
+  ShieldAlert,
+  ThumbsDown,
+  ThumbsUp,
+  TriangleAlert,
+  Volume2,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { useAiCredits } from '@/aiagent/AiCreditsProvider';
+import { AnswerSources } from '@/components/AnswerSources';
+import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { SectionLabel } from '@/components/SectionLabel';
 import { EmptyState, LoadingState } from '@/components/States';
+import { Button } from '@/components/ui/button';
+import { compressImage } from '@/chat/compressImage';
 import { useCredit } from '@/credit/CreditProvider';
 import { dealerNameKey } from '@/data/dealers';
-import { useLocation } from '@/location/LocationProvider';
-import { ROUNDUP } from '@/data/products';
-import { useStockists } from '@/services/hooks';
-import { useSpeech } from '@/speech/SpeechProvider';
+import { formatMoney, formatNumber } from '@/i18n/format';
+import type { MessageKey } from '@/i18n/catalog';
+import { useLocale } from '@/i18n/LocaleProvider';
 import { LOCALE_REGISTRY } from '@/i18n/locales';
+import { useLocation } from '@/location/LocationProvider';
+import { useInsights } from '@/insights/InsightProvider';
 import {
   Choicebox,
   ChoiceboxIndicator,
   ChoiceboxItem,
   ChoiceboxItemHeader,
-  ChoiceboxItemSubtitle,
   ChoiceboxItemTitle,
 } from '@/components/kibo-ui/choicebox';
-import { Button } from '@/components/ui/button';
-import { useLocale } from '@/i18n/LocaleProvider';
-import type { MessageKey } from '@/i18n/catalog';
-import { formatMoney, formatNumber, formatRelativeTime, intlLocale } from '@/i18n/format';
+import { toImageRef } from '@/scan/imageRef';
+import { useStockists } from '@/services/hooks';
+import { useServices } from '@/services/registry';
+import type { AiScanResult } from '@/services/types';
+import { useSpeech } from '@/speech/SpeechProvider';
 
-type Step = 'capture' | 'crop' | 'symptom' | 'analysing' | 'blocked' | 'result';
+type Step = 'capture' | 'crop' | 'analysing' | 'blocked' | 'refused' | 'result';
 
-const CROPS: ReadonlyArray<{ nameKey: MessageKey; price: number }> = [
-  { nameKey: 'crop.cotton', price: 8200 },
-  { nameKey: 'crop.wheat', price: 3900 },
-  { nameKey: 'crop.maize', price: 2650 },
-  { nameKey: 'crop.rice', price: 4300 },
-];
-
-const SYMPTOMS: ReadonlyArray<MessageKey> = [
-  'scan.symptom.holes',
-  'scan.symptom.wilting',
-  'scan.symptom.insects',
-  'scan.symptom.yellow',
-];
-
-/** The design's staged confidence, shown as a match rather than a bare number. */
-const MATCH = 82;
-
+type CropOption = { nameKey: MessageKey; code: string };
 
 /**
- * The camera flow: a photo, two questions, and what to do about the plant.
+ * The crops the gateway has published entries for. The code, not the label, is
+ * what travels: the server accepts a client's crop only when it is one of this
+ * farmer's own active crops, so sending a label would be ignored.
+ */
+const CROPS: ReadonlyArray<CropOption> = [
+  { nameKey: 'crop.cotton', code: 'cotton' },
+  { nameKey: 'crop.wheat', code: 'wheat' },
+  { nameKey: 'crop.maize', code: 'maize' },
+  { nameKey: 'crop.rice', code: 'rice' },
+];
+
+/**
+ * The Crop check flow: a real photo, the farmer's crop, and what the AI gateway
+ * says about the plant.
  *
- * It used to hold a conversation as well — the diagnosis ended in a composer, and
- * the tab it lived in was one half of "Scan / AI". Both halves have moved: the
- * conversation is the Assistant tab, where a farmer can open it without a leaf in
- * their hand, and this screen is what it says it is. Reached from the Home card's
- * *Crop check* row, which is where a farmer already goes when something looks
- * wrong.
+ * What this screen used to be was a demonstration. It never asked the camera for
+ * anything, waited 1200 ms, and printed a hardcoded `MATCH = 82` with a fixed
+ * product underneath — a diagnosis-shaped screen that had read nothing. Two things
+ * were missing, and only two:
  *
- * What was removed is worth naming, because it was not only layout. The follow-up
- * composer, its turns, its offline fallback and the evidence list all left with
- * it; the answer cards and their sources now live in `AssistantScreen`, so there
- * is one place that renders an answer rather than two that can disagree.
+ *  · the photo never reached the model. `blob:` URLs are not images to the gateway,
+ *    so `/ai/diagnose` was asked to describe a photo it had not received;
+ *  · the result was not the gateway's. `AiScanResult` carries the diagnosis, the
+ *    confidence the server computed from its own retrieval, the citations with
+ *    their evidence tiers, the product chain read from the database and an
+ *    escalation flag — none of it was rendered.
+ *
+ * Both are wired here. The screen no longer knows what a pest looks like: it asks,
+ * shows what came back, and says how sure it is. Confidence below the product's
+ * threshold escalates to a person instead of naming a treatment, which is the rule
+ * the whole assistant is built on.
+ *
+ * Two things were added after that, and they are why the screen ends where it does:
+ * the verdict can be rated ("was this right?"), and the shops that actually stock
+ * the treatment are listed with a door into the order form. A diagnosis a farmer
+ * cannot act on is trivia.
  */
 export function ScanScreen({
   onBack,
   onOpenDealers,
+  onOrder,
 }: {
   /** Leaves the flow entirely — the pushed screen's own Back. */
   onBack: () => void;
   onOpenDealers: () => void;
+  /**
+   * The treatment's own door: the shop's shelf, with the product this diagnosis
+   * named already in the basket.
+   *
+   * The scan does not build an order itself. The terms a farmer agrees to and the
+   * total he is shown have to be the same form every other door opens, or the
+   * price on a diagnosis would be a second, quieter way to order.
+   */
+  onOrder: (target: { dealerId: string; shopName: string; canonicalProductId: string }) => void;
 }) {
   const { t, locale } = useLocale();
+  const services = useServices();
+  const insights = useInsights();
   const credit = useCredit();
-  /*
-   * The verdict is read aloud, and it is the one sentence on this screen a farmer
-   * acts on in a field. It goes through the same voice as the weather card, so the
-   * pill answers with an Urdu voice or with a sentence saying why it could not.
-   */
+  const aiCredits = useAiCredits();
   const speech = useSpeech();
   const speechTag = LOCALE_REGISTRY.ur.tag;
-  const listening = speech.speaking === 'scan-verdict';
-  /*
-   * The daily allowance. A photo analysis is the expensive AI action, so it is
-   * charged here — before the result is produced — and a farmer without the
-   * credits is told so instead of being shown a diagnosis the ledger did not
-   * record. The follow-up questions below charge as conversation.
-   */
-  const aiCredits = useAiCredits();
-  const [step, setStep] = useState<Step>('capture');
-  const [crop, setCrop] = useState<string>('crop.cotton');
-  const [symptom, setSymptom] = useState<string>('scan.symptom.holes');
 
-  /* The verdict is the sentence a farmer acts on, so its voice is made while the
-     result is being read, not after the speaker is pressed. */
-  const verdictSpeech = `${t('scan.diagnosis', { percent: MATCH })}. ${t('scan.advice')}`;
+  const [step, setStep] = useState<Step>('capture');
+  const [crop, setCrop] = useState<CropOption>(
+    CROPS.find((option) => option.nameKey === insights.primary?.nameKey) ?? CROPS[0]!,
+  );
+  /** The framed photo waiting in the crop dialog, and the one being prepared. */
+  const [framing, setFraming] = useState<File | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  /** What was sent: the data URL the model reads, and a local URL for the bubble. */
+  const [photo, setPhoto] = useState<{ imageRef: string; previewUrl: string } | null>(null);
+  const [result, setResult] = useState<AiScanResult | null>(null);
+  /** The farmer's answer to the verdict, and whether it reached the gateway. */
+  const [rating, setRating] = useState<'helpful' | 'not_this' | null>(null);
+  const [ratingState, setRatingState] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle');
+
+  const camera = useRef<HTMLInputElement | null>(null);
+  const gallery = useRef<HTMLInputElement | null>(null);
+
+  /* The bubble's URL is local to this screen and would leak a file handle per
+     diagnosis if it were never released. */
+  const previewUrl = photo?.previewUrl;
+  useEffect(() => {
+    if (!previewUrl) return;
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
+
+  const speaking = speech.speaking === 'scan-verdict';
+  const verdictSpeech = result
+    ? [result.diagnosis, t('scan.uncertainty')].filter(Boolean).join('. ')
+    : '';
   const warmVoice = speech.warm;
   useEffect(() => {
-    if (step === 'result') warmVoice(speechTag, verdictSpeech);
-  }, [step, warmVoice, speechTag, verdictSpeech]);
-
-  /* The radius the farmer chose on the location page, so "no shop within N km"
-     here is about the same N km the dealer list searched. */
-  const location = useLocation();
-
-  /*
-   * The shops that have the recommended product, read from the dealer service —
-   * not written beside the treatment. This is what makes the price on a diagnosis
-   * the same price the shop's own page shows, and what stops a recommendation
-   * becoming a function of which shop happened to have stock.
-   *
-   * Asked for from the first render, even while the farmer is still choosing a
-   * crop: a hook cannot be called conditionally, and the answer is only needed by
-   * the time the result appears. It is one read of a projection that is already
-   * warm by then.
-   */
-  const stockists = useStockists(ROUNDUP.id, location.radiusKm);
-
-  useEffect(() => {
-    if (step !== 'analysing') return;
-    const timer = window.setTimeout(() => setStep('result'), 1200);
-    return () => window.clearTimeout(timer);
-  }, [step]);
-
-  const back = () => {
-    if (step === 'crop') setStep('capture');
-    else if (step === 'symptom') setStep('crop');
-    else setStep('capture');
-  };
+    if (step === 'result' && verdictSpeech) warmVoice(speechTag, verdictSpeech);
+  }, [step, verdictSpeech, warmVoice, speechTag]);
 
   /**
-   * Leaving the questionnaire for the analysis is the moment the AI work is
-   * actually requested, so it is the moment the allowance is spent. A refusal
-   * lands on its own screen: the farmer is not shown a spinner for work that was
-   * never going to happen.
+   * Framed and shrunk first, then turned into the reference the gateway reads.
+   *
+   * The credit is spent at the request, not here, so closing the crop dialog or
+   * picking a second photo costs nothing.
    */
-  const startAnalysis = () => {
+  const prepare = async (picked: Blob) => {
+    setPreparing(true);
+    try {
+      /* 1280 px and ~400 kB: enough leaf detail for the model, small enough for a
+         2G line. `compressImage` never upscales, so a small photo is sent as is. */
+      const compressed = await compressImage(picked, { mimeType: 'image/jpeg', maxEdge: 1280 });
+      const imageRef = await toImageRef(compressed.blob);
+      setPhoto({ imageRef, previewUrl: URL.createObjectURL(compressed.blob) });
+      setResult(null);
+      setRating(null);
+      setRatingState('idle');
+      setStep('crop');
+    } catch {
+      toast.error(t('scan.error.photo'));
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  const startAnalysis = async () => {
+    if (!photo || step === 'analysing') return;
     if (!aiCredits.spend('scan')) {
       setStep('blocked');
       return;
     }
     setStep('analysing');
+    try {
+      const diagnosis = await services.ai.diagnose(photo.imageRef, {
+        cropCode: crop.code,
+        language: locale === 'ur' ? 'ur' : 'en',
+      });
+      setResult(diagnosis);
+      setRating(null);
+      setRatingState('idle');
+      setStep(diagnosis.gate === 'agriculture' ? 'result' : 'refused');
+    } catch {
+      /* The server answers 401 for a guest and 502/503 when the model is down;
+         both are "try again", never a diagnosis invented on the phone. */
+      toast.error(t('scan.error.failed'));
+      setStep('crop');
+    }
   };
+
+  /**
+   * The rating goes to the same route the assistant's answers are rated on, keyed
+   * by the request id the gateway returned with this verdict.
+   *
+   * "Not this" carries the `incorrect` reason: a wrong disease and a wrong crop
+   * are different complaints, and the gateway already has a word for the one this
+   * screen can detect. A failure is shown and the buttons come back, because a
+   * rating a farmer meant to give should not be lost to one bad request.
+   */
+  const rate = async (verdict: 'helpful' | 'not_this') => {
+    const requestId = result?.requestId;
+    if (!requestId || ratingState === 'sending' || ratingState === 'sent') return;
+    setRating(verdict);
+    setRatingState('sending');
+    try {
+      await services.ai.feedback(
+        requestId,
+        verdict === 'helpful',
+        verdict === 'helpful' ? undefined : 'incorrect',
+      );
+      setRatingState('sent');
+    } catch {
+      setRating(null);
+      setRatingState('failed');
+    }
+  };
+
+  const restart = () => {
+    setResult(null);
+    setPhoto(null);
+    setRating(null);
+    setRatingState('idle');
+    setStep('capture');
+  };
+
+  /* ── capture ─────────────────────────────────────────────────────────── */
 
   if (step === 'capture') {
     return (
@@ -154,9 +243,34 @@ export function ScanScreen({
         </header>
         <p className="mt-2 text-body-sm text-muted-foreground">{t('scan.intro')}</p>
 
+        <input
+          ref={camera}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          aria-label={t('scan.takePhoto')}
+          className="hidden"
+          onChange={(event) => {
+            setFraming(event.target.files?.[0] ?? null);
+            event.target.value = '';
+          }}
+        />
+        <input
+          ref={gallery}
+          type="file"
+          accept="image/*"
+          aria-label={t('scan.gallery')}
+          className="hidden"
+          onChange={(event) => {
+            setFraming(event.target.files?.[0] ?? null);
+            event.target.value = '';
+          }}
+        />
+
         <button
           type="button"
-          onClick={() => setStep('crop')}
+          disabled={preparing}
+          onClick={() => camera.current?.click()}
           className="mt-4 flex flex-col items-center gap-3 rounded-lg border border-dashed border-ink-300 bg-card px-4 py-10"
         >
           <span className="grid size-14 place-items-center rounded-full bg-brand-soft">
@@ -165,7 +279,12 @@ export function ScanScreen({
           <span className="text-subheading">{t('scan.takePhoto')}</span>
         </button>
 
-        <Button variant="outline" className="mt-3 h-12 w-full rounded-md" onClick={() => setStep('crop')}>
+        <Button
+          variant="outline"
+          className="mt-3 h-12 w-full rounded-md"
+          disabled={preparing}
+          onClick={() => gallery.current?.click()}
+        >
           <ImageIcon className="size-4.5" aria-hidden />
           {t('scan.gallery')}
         </Button>
@@ -176,69 +295,80 @@ export function ScanScreen({
             scan: aiCredits.costOf('scan'),
           })}
         </p>
+
+        {framing ? (
+          <ImageCropDialog
+            file={framing}
+            aspect={1}
+            onCancel={() => setFraming(null)}
+            onSkip={() => {
+              const picked = framing;
+              setFraming(null);
+              if (picked) void prepare(picked);
+            }}
+            onConfirm={(framed) => {
+              setFraming(null);
+              void prepare(framed);
+            }}
+          />
+        ) : null}
       </div>
     );
   }
 
-  if (step === 'crop' || step === 'symptom') {
-    const isCrop = step === 'crop';
-    const value = isCrop ? crop : symptom;
-    const setValue = isCrop ? setCrop : setSymptom;
+  /* ── which crop ──────────────────────────────────────────────────────── */
 
+  if (step === 'crop') {
     return (
       <div className="flex h-full flex-col px-4 pt-4 pb-6">
         <header className="flex items-center gap-2">
           <button
             type="button"
             aria-label={t('common.back')}
-            onClick={back}
+            onClick={restart}
             className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
           >
             <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
           </button>
           <h1 className="text-title">{t('scan.title')}</h1>
-          <span className="ms-auto text-label text-muted-foreground">
-            {t('scan.step', { current: isCrop ? 1 : 2, total: 2 })}
-          </span>
         </header>
 
-        <SectionLabel className="mt-4">
-          {t(isCrop ? 'scan.step.crop' : 'scan.step.symptom')}
-        </SectionLabel>
+        {photo ? (
+          <img
+            src={photo.previewUrl}
+            alt={t('scan.photoAlt')}
+            className="mt-3 size-24 rounded-md object-cover"
+          />
+        ) : null}
 
+        <SectionLabel className="mt-4">{t('scan.step.crop')}</SectionLabel>
         <Choicebox
-          value={value}
+          value={crop.nameKey}
           onValueChange={(next) => {
-            if (typeof next === 'string') setValue(next);
+            if (typeof next !== 'string') return;
+            const chosen = CROPS.find((option) => option.nameKey === next);
+            if (chosen) setCrop(chosen);
           }}
           className="mt-3"
         >
-          {(isCrop
-            ? CROPS.map(({ nameKey, price }) => ({
-                value: nameKey,
-                title: t(nameKey),
-                subtitle: `${formatNumber(price, locale)} · ${t('rates.unit')}`,
-              }))
-            : SYMPTOMS.map((key) => ({ value: key, title: t(key), subtitle: '' }))
-          ).map((option) => (
-            <ChoiceboxItem key={option.value} value={option.value} className="rounded-md">
+          {CROPS.map((option) => (
+            <ChoiceboxItem key={option.nameKey} value={option.nameKey} className="rounded-md">
               <ChoiceboxItemHeader>
-                <ChoiceboxItemTitle>{option.title}</ChoiceboxItemTitle>
-                {option.subtitle ? (
-                  <ChoiceboxItemSubtitle>{option.subtitle}</ChoiceboxItemSubtitle>
-                ) : null}
+                <ChoiceboxItemTitle>{t(option.nameKey)}</ChoiceboxItemTitle>
                 <ChoiceboxIndicator />
               </ChoiceboxItemHeader>
             </ChoiceboxItem>
           ))}
         </Choicebox>
 
-        <Button className="mt-auto h-12 w-full rounded-md" onClick={() => (isCrop ? setStep('symptom') : startAnalysis())}>
+        <Button className="mt-auto h-12 w-full rounded-md" onClick={() => void startAnalysis()}>
           {t('common.next')}
         </Button>
       </div>
     );
   }
+
+  /* ── the allowance ───────────────────────────────────────────────────── */
 
   if (step === 'blocked') {
     return (
@@ -247,7 +377,7 @@ export function ScanScreen({
           <button
             type="button"
             aria-label={t('common.back')}
-            onClick={back}
+            onClick={() => setStep('crop')}
             className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
           >
             <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
@@ -261,13 +391,13 @@ export function ScanScreen({
           body={t('agent.credits.blockedBody', {
             left: formatNumber(aiCredits.remaining, locale),
             cost: aiCredits.costOf('scan'),
-            time: new Intl.DateTimeFormat(intlLocale(locale), {
+            time: new Intl.DateTimeFormat(locale === 'ur' ? 'ur-PK' : 'en-PK', {
               hour: 'numeric',
               minute: '2-digit',
             }).format(new Date(aiCredits.resetsAt)),
           })}
           action={
-            <Button variant="outline" className="h-11 rounded-full" onClick={() => setStep('capture')}>
+            <Button variant="outline" className="h-11 rounded-full" onClick={restart}>
               {t('agent.credits.backToStart')}
             </Button>
           }
@@ -276,7 +406,41 @@ export function ScanScreen({
     );
   }
 
-  if (step === 'analysing') {
+  /* ── not a plant, or nothing published about it ──────────────────────── */
+
+  if (step === 'refused') {
+    const offDomain = result?.gate === 'off_domain';
+    return (
+      <div className="flex h-full flex-col px-4 pt-4 pb-6">
+        <header className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-label={t('common.back')}
+            onClick={restart}
+            className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
+          >
+            <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
+          </button>
+          <h1 className="text-title">{t('scan.title')}</h1>
+        </header>
+
+        <EmptyState
+          icon={TriangleAlert}
+          title={t(offDomain ? 'scan.offDomain.title' : 'scan.notCovered.title')}
+          body={t(offDomain ? 'scan.offDomain.body' : 'scan.notCovered.body')}
+          action={
+            <Button variant="outline" className="h-11 rounded-full" onClick={restart}>
+              {t('agent.credits.backToStart')}
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
+  /* ── reading the photo ───────────────────────────────────────────────── */
+
+  if (step === 'analysing' || preparing) {
     return (
       <div className="flex h-full flex-col px-4 pt-4">
         <h1 className="text-title">{t('scan.title')}</h1>
@@ -285,18 +449,20 @@ export function ScanScreen({
     );
   }
 
-  /**
-   * The result is a conversation, not a report — which is what the design shows
-   * and what the product needs: the farmer can ask a follow-up straight away
-   * instead of being handed a verdict and a dead end.
-   */
+  /* ── the diagnosis ───────────────────────────────────────────────────── */
+
+  if (!result) return null;
+
+  const confident = !result.escalate;
+  const product = result.product;
+
   return (
     <div className="flex h-full flex-col">
       <header className="flex items-center gap-2.5 border-b border-border px-4 py-3.5">
         <button
           type="button"
           aria-label={t('common.back')}
-          onClick={back}
+          onClick={restart}
           className="-ms-2 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 backdrop-blur"
         >
           <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
@@ -311,160 +477,289 @@ export function ScanScreen({
       </header>
 
       <div className="flex-1 space-y-2.5 overflow-y-auto px-4 py-4">
-        {/* The photo the farmer took, as their side of the conversation. */}
-        <div className="flex justify-end">
-          <span className="rounded-lg rounded-ee-sm bg-brand p-1.5">
-            <span className="grid size-32 place-items-center rounded-md bg-white/20">
-              <ImageIcon className="size-8 text-brand-foreground" aria-label={t('scan.photoAlt')} />
-            </span>
-          </span>
-        </div>
+        {photo ? (
+          <div className="flex justify-end">
+            <img
+              src={photo.previewUrl}
+              alt={t('scan.photoAlt')}
+              className="size-32 rounded-lg rounded-ee-sm object-cover"
+            />
+          </div>
+        ) : null}
 
         <Bubble>
-          {/* Confidence is stated before the advice, and the limit of the method
-              with it: a match against stored cases is not a lab result, and the
-              screen says which one the farmer is reading. */}
-          <p className="text-overline text-muted-foreground uppercase">
-            {t('scan.confidence.title')}
-          </p>
-          <span className="mt-1.5 inline-flex items-center rounded-sm bg-red-50 px-2.5 py-1 text-label font-medium text-red-700 dark:bg-red-500/20 dark:text-red-100">
-            {t('scan.confidence.likely')} · {t('scan.diagnosis', { percent: MATCH })}
+          <p className="text-overline text-muted-foreground uppercase">{t('scan.confidence.title')}</p>
+          <span
+            className={`mt-1.5 inline-flex items-center rounded-sm px-2.5 py-1 text-label font-medium ${
+              confident
+                ? 'bg-red-50 text-red-700 dark:bg-red-500/20 dark:text-red-100'
+                : 'bg-amber-50 text-amber-800 dark:bg-amber-500/20 dark:text-amber-100'
+            }`}
+          >
+            {t(confident ? 'scan.confidence.likely' : 'scan.confidence.check')} ·{' '}
+            {t('agent.confidence', { pct: result.confidence })}
           </span>
-          <p className="mt-2 text-body-sm leading-relaxed">{t('scan.diagnosisBody')}</p>
+
+          {/* What the model said it saw, before anything about treatment: the
+              observation and the recommendation are different claims. */}
+          {result.diagnosis ? (
+            <>
+              <p className="mt-3 text-overline text-muted-foreground uppercase">
+                {t('scan.result.problem')}
+              </p>
+              <p className="mt-1 text-body font-medium leading-snug">{result.diagnosis}</p>
+            </>
+          ) : null}
+
+          {/* The entry's own words, so the farmer can check the diagnosis against
+              the plant in front of them instead of trusting a sentence. */}
+          {result.symptoms && result.symptoms.length > 0 ? (
+            <>
+              <p className="mt-3 text-overline text-muted-foreground uppercase">
+                {t('scan.result.symptoms')}
+              </p>
+              <ul className="mt-1 space-y-1">
+                {result.symptoms.map((line) => (
+                  <li key={line} className="flex gap-1.5 text-body-sm leading-snug">
+                    <span aria-hidden>·</span>
+                    <span className="min-w-0">{line}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+
+          {result.explanation ? (
+            <>
+              <p className="mt-3 text-overline text-muted-foreground uppercase">
+                {t('scan.result.why')}
+              </p>
+              <p className="mt-1 text-body-sm leading-relaxed">{result.explanation}</p>
+            </>
+          ) : null}
+
+          {result.treatment ? (
+            <>
+              <p className="mt-3 text-overline text-muted-foreground uppercase">
+                {t('scan.result.treatment')}
+              </p>
+              <p className="mt-1 text-body-sm leading-relaxed">{result.treatment}</p>
+              {result.guidanceSource ? (
+                <p className="mt-1 text-caption text-muted-foreground">{result.guidanceSource}</p>
+              ) : null}
+            </>
+          ) : null}
+
           <p className="mt-2 text-caption leading-relaxed text-muted-foreground">
-            {t('scan.confidence.body', { percent: MATCH })}
+            {t('scan.confidence.body', { percent: result.confidence })}
           </p>
           <p className="mt-1 text-caption leading-relaxed text-muted-foreground">
-            {t('scan.uncertainty')}
+            {t('scan.answer.model')}
           </p>
-        </Bubble>
+          {result.uncertaintyKey ? (
+            <p className="mt-1 text-caption leading-relaxed text-muted-foreground">
+              {t(result.uncertaintyKey)}
+            </p>
+          ) : null}
 
-        <Bubble>
-          <p className="text-body-sm leading-relaxed">{t('scan.advice')}</p>
-          <p
-            className="mt-2 text-body-sm leading-loose text-brand"
-            lang={locale === 'en' ? 'ur' : 'en'}
-          >
-            {t('scan.adviceOther')}
-          </p>
-          {/* Wired to the voice, not drawn beside it. The pill was a picture of a
-              speaker for as long as it existed: it had no handler, so a press did
-              nothing and the feature read as broken. */}
           <button
             type="button"
-            aria-label={listening ? t('weather.stopListening') : t('scan.listen')}
-            aria-pressed={listening}
+            aria-label={speaking ? t('weather.stopListening') : t('scan.listen')}
+            aria-pressed={speaking}
             onClick={() => {
-              if (listening) {
+              if (speaking) {
                 speech.stop();
                 return;
               }
-              speech.speak({
-                id: 'scan-verdict',
-                text: verdictSpeech,
-                lang: speechTag,
-              });
+              speech.speak({ id: 'scan-verdict', text: verdictSpeech, lang: speechTag });
             }}
             className="mt-2.5 inline-flex w-fit items-center gap-1.5 rounded-full bg-brand-soft px-2.5 py-1.5 text-label text-brand"
           >
             <Volume2 className="size-3.5" aria-hidden />
-            {listening ? t('weather.stopListening') : t('scan.listen')}
+            {speaking ? t('weather.stopListening') : t('scan.listen')}
           </button>
+
+          <AnswerSources citations={result.citations} locale={locale} t={t} />
         </Bubble>
 
-        {/* The one dark block: the thing to actually go and buy. It *is* the
-            bubble — drawn inside the muted one it rendered as a narrow strip of
-            its own label, because an inline box cannot paint a background behind
-            the block children stacked inside it.
-
-            The treatment comes from the canonical product, and the dealer rows
-            under it are live listings of *that* product — not a product chosen
-            because a shop had it. */}
-        <Bubble className="bg-surface-inverted text-cream-50">
-          <p className="text-caption font-medium tracking-[0.08em] text-brand uppercase">
-            {t('scan.treatmentTitle')}
-          </p>
-          <p className="mt-1.5 text-subheading text-cream-50">{t(ROUNDUP.nameKey)}</p>
-          <p className="mt-0.5 text-label text-cream-50/75">
-            {t('scan.product.evidence', { number: ROUNDUP.registration })}
-          </p>
-          <p className="mt-0.5 text-caption text-cream-50/60">{t('scan.product.chain')}</p>
-
-          {stockists.status === 'loading' ? (
-            <p className="mt-2 text-label text-cream-50/80">{t('scan.product.checking')}</p>
-          ) : stockists.data.length > 0 ? (
-            <ul className="mt-2.5 space-y-2">
-              {stockists.data.map((listing) => (
-                <li key={listing.dealerId} className="text-label leading-snug text-cream-50/90">
-                  {t('scan.product.live', {
-                    dealer: stockistName(listing.dealerId, listing.name, t),
-                    km: listing.distanceKm.toFixed(1),
-                    /* A shop that did not quote a price has not quoted zero. */
-                    price:
-                      listing.unitPrice === null
-                        ? t('scan.product.askPrice')
-                        : formatMoney(listing.unitPrice, locale, t),
-                  })}
-                  <span className="mt-0.5 block text-caption text-cream-50/55">
-                    {listing.observedAt === null
-                      ? t('scan.product.unconfirmed')
-                      : t('scan.product.stockTime', {
-                          time: formatRelativeTime(listing.observedAt, Date.now(), t),
-                        })}
-                  </span>
-                  {/* Stock the dealer system did not report is said to be unknown,
-                      which is the third state, not "out of stock". */}
-                  {listing.inStock === null ? (
-                    <span className="mt-0.5 block text-caption text-cream-50/55">
-                      {t('dealer.products.unknownQty')}
-                    </span>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-2 text-label text-cream-50/80">
-              {stockists.status === 'error'
-                ? t('scan.product.error')
-                : t('scan.product.none', { radius: location.radiusKm })}
+        {/* Below the threshold the app does not name a treatment at all — that is
+            the rule, and this is the one place it shows on this screen. */}
+        {result.escalate ? (
+          <Bubble className="bg-amber-50 dark:bg-amber-500/10">
+            <p className="flex items-center gap-2 text-body font-medium text-amber-900 dark:text-amber-100">
+              <TriangleAlert className="size-4 shrink-0" aria-hidden />
+              {t('scan.escalate.title')}
             </p>
-          )}
+            <p className="mt-1 text-body-sm leading-relaxed text-amber-900/85 dark:text-amber-100/85">
+              {t('scan.escalate.body')}
+            </p>
+            <p className="mt-2 text-caption leading-relaxed text-muted-foreground">
+              {t('scan.uncertainty')}
+            </p>
+          </Bubble>
+        ) : null}
 
-          <div className="mt-3 flex gap-2">
-            <button
-              type="button"
-              onClick={() => credit.open()}
-              className="flex-1 rounded-md bg-brand py-2.5 text-center text-body-sm font-medium text-brand-foreground"
-            >
-              {t('scan.requestCredit')}
-            </button>
-            {/* Named for where it goes: the dealers, not the one dealer's chat. */}
-            <button
-              type="button"
-              onClick={onOpenDealers}
-              className="flex-1 rounded-md bg-white/12 py-2.5 text-center text-body-sm font-medium text-white"
-            >
-              {t('scan.viewDealers')}
-            </button>
+        {/* A verdict the farmer can answer back to. Only offered when the gateway
+            gave this answer an id to key a rating on: without one there is
+            nothing to attach it to, and a button that sends nothing is worse
+            than no button. */}
+        {result.requestId ? (
+          <div className="rounded-md border border-border bg-muted/40 p-3.5">
+            <p className="text-body-sm font-medium">{t('scan.feedback.prompt')}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                aria-pressed={rating === 'helpful'}
+                disabled={ratingState === 'sending' || ratingState === 'sent'}
+                onClick={() => void rate('helpful')}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-label disabled:opacity-50"
+              >
+                <ThumbsUp className="size-4" aria-hidden />
+                <span>{t('scan.feedback.helpful')}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={rating === 'not_this'}
+                disabled={ratingState === 'sending' || ratingState === 'sent'}
+                onClick={() => void rate('not_this')}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-label disabled:opacity-50"
+              >
+                <ThumbsDown className="size-4" aria-hidden />
+                <span>{t('scan.feedback.notThis')}</span>
+              </button>
+            </div>
+            {ratingState === 'sent' ? (
+              <p role="status" className="mt-2 text-label text-brand">
+                {t('scan.feedback.thanks')}
+              </p>
+            ) : null}
+            {ratingState === 'failed' ? (
+              <p role="alert" className="mt-2 text-label text-red-700 dark:text-red-100">
+                {t('scan.feedback.failed')}
+              </p>
+            ) : null}
           </div>
-        </Bubble>
+        ) : null}
 
+        {/* The treatment comes from the cited entry, and its registration and
+            dealer ids are read from the database — never written beside the
+            diagnosis. No product means no shopping block, not a canned one. */}
+        {product ? (
+          <Bubble className="bg-surface-inverted text-cream-50">
+            <p className="text-caption font-medium tracking-[0.08em] text-brand uppercase">
+              {t('scan.treatmentTitle')}
+            </p>
+            <p className="mt-1.5 text-subheading text-cream-50">{product.name}</p>
+            {product.registrationNo ? (
+              <p className="mt-0.5 text-label text-cream-50/75">
+                {t('scan.product.evidence', { number: product.registrationNo })}
+              </p>
+            ) : null}
+            <p className="mt-0.5 text-caption text-cream-50/60">{t('scan.product.chain')}</p>
+
+            {/* The treatment is only half the answer; the counter is the other
+                half. These are live listings of this product near the farmer,
+                each one a door into the order form with it already selected. */}
+            <StockistRows canonicalProductId={product.canonicalId} onOrder={onOrder} />
+
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                onClick={() => credit.open()}
+                className="flex-1 rounded-md bg-brand py-2.5 text-center text-body-sm font-medium text-brand-foreground"
+              >
+                {t('scan.requestCredit')}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenDealers}
+                className="flex-1 rounded-md bg-white/12 py-2.5 text-center text-body-sm font-medium text-white"
+              >
+                {t('scan.viewDealers')}
+              </button>
+            </div>
+          </Bubble>
+        ) : null}
       </div>
     </div>
   );
 }
 
 /**
- * The shop's name: the catalogue's translation when it has one, and the name the
- * dealer system reports otherwise — never a bare id.
+ * Who near the farmer actually lists the treatment, and the way to the counter.
+ *
+ * Read from the dealer projection rather than written beside the diagnosis, for
+ * the same reason the product is: a shop appears because it currently carries
+ * the product, and the price is that listing's own. Opening a row does not order
+ * anything by itself — it opens the shop's shelf with this product selected, so
+ * the total, the terms and the order the dealer receives are the real ones.
  */
-function stockistName(
-  dealerId: string,
-  reported: string,
-  t: (key: MessageKey, values?: Record<string, string | number>) => string,
-): string {
-  const key = dealerNameKey(dealerId);
-  return key ? t(key) : reported;
+function StockistRows({
+  canonicalProductId,
+  onOrder,
+}: {
+  canonicalProductId: string;
+  onOrder: (target: { dealerId: string; shopName: string; canonicalProductId: string }) => void;
+}) {
+  const { t, locale } = useLocale();
+  const location = useLocation();
+  const stockists = useStockists(
+    canonicalProductId,
+    location.radiusKm,
+    location.dealerOrigin ?? location.activePoint,
+  );
+
+  if (stockists.status === 'loading' && stockists.data.length === 0) {
+    return <p className="mt-2 text-label text-cream-50/70">{t('scan.product.checking')}</p>;
+  }
+  if (stockists.status === 'error' && stockists.data.length === 0) {
+    return (
+      <p role="status" className="mt-2 text-label text-cream-50/70">
+        {t('scan.product.error')}
+      </p>
+    );
+  }
+  if (stockists.data.length === 0) {
+    return (
+      <p className="mt-2 text-label text-cream-50/80">
+        {t('scan.product.none', { radius: formatNumber(location.radiusKm, locale) })}
+      </p>
+    );
+  }
+
+  return (
+    <ul className="mt-2 space-y-1.5">
+      {stockists.data.slice(0, 3).map((row) => {
+        const nameKey = dealerNameKey(row.dealerId);
+        const name = nameKey ? t(nameKey) : row.name;
+        return (
+          <li key={row.dealerId}>
+            <button
+              type="button"
+              onClick={() => onOrder({ dealerId: row.dealerId, shopName: name, canonicalProductId })}
+              className="flex w-full items-center gap-2 rounded-md bg-white/10 px-3 py-2.5 text-start"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-body-sm font-medium text-cream-50">
+                  {name}
+                </span>
+                <span className="mt-0.5 block text-caption text-cream-50/70">
+                  {t('common.km', { km: formatNumber(row.distanceKm, locale) })}
+                  {' · '}
+                  {row.unitPrice === null
+                    ? t('scan.product.askPrice')
+                    : formatMoney(row.unitPrice, locale, t)}
+                </span>
+              </span>
+              <span className="shrink-0 rounded-full bg-brand px-2.5 py-1 text-caption font-medium text-brand-foreground">
+                {t('scan.product.order')}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 /** An incoming message row: assistant avatar, then the bubble. */

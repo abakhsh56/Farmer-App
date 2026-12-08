@@ -32,6 +32,7 @@ import type { MessageKey } from '../../i18n/catalog';
 import type {
   AiAnswer,
   AiContext,
+  AiFeedbackReason,
   AiProvider,
   AiScanResult,
   AnalyticsProvider,
@@ -796,12 +797,41 @@ export class DevelopmentAiProvider implements AiProvider {
         registrationNo: 'DPP-PK-2019-0431',
         listingDealerIds: ['ali-traders', 'kisan-store'],
       },
+      symptoms: [
+        'Small holes in bolls; pink larvae feed inside the boll',
+        'Bolls rot, open early or drop off',
+        'Lint is stained and damaged',
+      ],
+      explanation:
+        'Pink bollworm moth larvae bore into young bolls and feed on the lint inside.',
+      treatment:
+        'Use pheromone traps, destroy leftover bolls after harvest, and spray only on a local officer’s advice at the label dose.',
+      guidanceSource:
+        'Public plant-pathology guidance (CABI Plantwise, Punjab Agriculture Department)',
       citations: [
         { kind: 'knowledge', label: 'cotton-pink-bollworm', version: 3 },
         { kind: 'crop_fact', label: 'cotton, flowering' },
       ],
       escalate: false,
+      /* An id the screen can rate this verdict by. A real gateway echoes back the
+         one the client sent; the fixture makes its own, so the whole rating path
+         is exercisable with no server on this device. */
+      requestId: `dev-scan-${Date.now().toString(36)}`,
     };
+  }
+
+  /** Ratings kept in memory, so a development session can show what it sent. */
+  private readonly ratings = new Map<string, { helpful: boolean; reason?: AiFeedbackReason }>();
+
+  /**
+   * Accepted and held on this device.
+   *
+   * There is no gateway here to record a rating against, and queueing one would
+   * make the development provider claim a review that never happens. The screen
+   * still exercises the whole path — send, wait, thank, or offer a retry.
+   */
+  async feedback(requestId: string, helpful: boolean, reason?: AiFeedbackReason): Promise<void> {
+    this.ratings.set(requestId, reason ? { helpful, reason } : { helpful });
   }
 }
 
