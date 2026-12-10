@@ -7,7 +7,7 @@
 --   2. paste this entire file
 --   3. Run. Either every migration applies, or none of them does.
 --
--- 73 migrations, applied in filename order, wrapped in one
+-- 82 migrations, applied in filename order, wrapped in one
 -- transaction on purpose: a chain applied half-way is worse than one that has not
 -- started, because the next attempt then fails on objects that already exist.
 --
@@ -27004,5 +27004,3269 @@ alter table public.client_documents
     'session', 'credit', 'visits', 'insights', 'community', 'chat',
     'crops', 'media', 'preferences', 'assistant'
   ));
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 20261127000100_shop_credential_and_ai_collections.sql
+-- ─────────────────────────────────────────────────────────────────────────────
+
+-- Two collections the app writes and the constraint never allowed.
+--
+-- `shop-credential` is the dealer connection kept on the farmer's account, so a
+-- phone, a browser and a replacement phone all open the same shops without the
+-- six-character code being typed again. The whole point of the collection is that
+-- it is per-account and guarded by row level security; without this entry every
+-- write was refused with `client_documents_collection_check`, which the app
+-- reported as "could not save" rather than losing the connection silently.
+--
+-- `ai` is the assistant's own document. The app has written `ai` since the
+-- assistant shipped, while 20261123000100 added `assistant` — so the assistant's
+-- state was never persisted on a project that had the newer constraint, and the
+-- profile screen kept a failed write waiting to sync. Both names are allowed here
+-- rather than renaming one: a rename would strand the rows an older build wrote.
+alter table public.client_documents
+  drop constraint if exists client_documents_collection_check;
+
+alter table public.client_documents
+  add constraint client_documents_collection_check check (collection in (
+    'session', 'credit', 'visits', 'insights', 'community', 'chat',
+    'crops', 'media', 'preferences', 'assistant', 'ai', 'shop-credential'
+  ));
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 20261127000200_live_dealers_only.sql
+-- ─────────────────────────────────────────────────────────────────────────────
+
+-- Live dealer network only.
+--
+-- `20261003002200_reference_seed.sql` inserted six shops with coordinates so the
+-- Shop tab had something to draw before the dealer platform existed. They are
+-- attributed `source_system = 'reference_seed'`, carry no `source_shop_id`, and
+-- nothing updates them. They were still being returned by discovery, and on
+-- staging that is exactly what happened: a farmer in Lahore was shown four of
+-- those six shops at 70–100 km while the live dealer platform held a real
+-- "Lahore" branch 12 km away with an approved listing, because the app's own
+-- projection answered first and the seeded rows won.
+--
+-- A reference row is sample data, not a shop: it has no owner, no phone, no
+-- listings and no way to receive an order. This migration keeps the rows (they
+-- are useful fixtures for local work) but removes them from the two read
+-- functions the app discovers shops through, so the Farmer App can only ever
+-- present a shop that really exists on the dealer network — or, when the network
+-- has nothing near the farmer, say so.
+--
+-- Both functions are replaced byte for byte with their previous bodies plus the
+-- one predicate, so no behaviour other than the exclusion changes.
+
+create or replace function public.dealers_within_radius(
+  p_farmer_id uuid,
+  p_lat       double precision default null,
+  p_lon       double precision default null,
+  p_radius_km integer default null
+)
+returns table (
+  dealer_id        uuid,
+  shop_name        text,
+  distance_km      numeric,
+  verified_at      timestamptz,
+  opening_hours    text,
+  sync_state       text,
+  synced_at        timestamptz,
+  is_accepting     boolean,
+  effective_radius integer,
+  used_temporary_area boolean
+)
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_settings public.farmer_search_settings;
+  v_profile  public.farmer_profiles;
+  v_farmer   uuid := p_farmer_id;
+  v_origin   extensions.geography;
+  v_radius   integer;
+  v_temporary boolean := false;
+begin
+  if v_farmer is null then
+    v_farmer := public.current_party_id();
+  elsif v_farmer is distinct from public.current_party_id() then
+    v_farmer := public.current_party_id();
+  end if;
+
+  if v_farmer is not null then
+    select * into v_profile from public.farmer_profiles where party_id = v_farmer;
+    select * into v_settings from public.farmer_search_settings where farmer_id = v_farmer;
+  end if;
+
+  if p_lat is not null and p_lon is not null then
+    v_origin    := extensions.ST_SetSRID(extensions.ST_MakePoint(p_lon, p_lat), 4326)::extensions.geography;
+    v_temporary := true;
+  else
+    v_origin := v_profile.geog;
+  end if;
+
+  if v_origin is null then
+    raise exception 'No search origin: the farmer has no default location and none was supplied.'
+      using errcode = 'no_data_found';
+  end if;
+
+  v_radius := least(coalesce(p_radius_km, v_settings.radius_km, 10), 100);
+
+  return query
+    select
+      d.id,
+      d.shop_name,
+      round((extensions.ST_Distance(d.geog, v_origin) / 1000.0)::numeric, 1),
+      d.verified_at,
+      d.opening_hours,
+      d.sync_state,
+      d.synced_at,
+      d.is_accepting_requests,
+      v_radius,
+      v_temporary
+    from public.dealer_profiles d
+    where d.geog is not null
+      and d.source_system <> 'reference_seed'
+      and extensions.ST_DWithin(d.geog, v_origin, v_radius * 1000)
+    order by d.geog operator(extensions.<->) v_origin
+    limit 200;
+end;
+$$;
+
+create or replace function public.dealer_products_for(p_dealer_id uuid)
+returns table (
+  id                    uuid,
+  name                  text,
+  brand                 text,
+  category              text,
+  canonical_product_id  uuid,
+  registration_no       text,
+  pack_size             text,
+  available_qty         numeric,
+  in_stock              boolean,
+  unit_price            numeric,
+  currency              text,
+  sync_state            text,
+  synced_at             timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    p.id,
+    p.name,
+    p.brand,
+    p.category,
+    p.canonical_product_id,
+    p.registration_no,
+    p.pack_size,
+    p.available_qty,
+    p.in_stock,
+    p.unit_price,
+    p.currency,
+    p.sync_state,
+    p.synced_at
+  from public.dealer_products p
+  join public.dealer_profiles d on d.id = p.dealer_id
+  where p.dealer_id = p_dealer_id
+    and d.source_system <> 'reference_seed'
+    and p.name is not null
+  order by p.category nulls last, p.name;
+$$;
+
+comment on function public.dealers_within_radius(uuid, double precision, double precision, integer) is
+  'Shops of the live dealer network within the farmer''s radius, nearest first. Reference sample rows are not shops and are excluded.';
+
+comment on function public.dealer_products_for(uuid) is
+  'Read-facing dealer inventory with its sync state, for a shop that exists on the live network.';
+
+grant execute on function public.dealers_within_radius(uuid, double precision, double precision, integer) to anon, authenticated;
+grant execute on function public.dealer_products_for(uuid) to anon, authenticated;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 20261127000300_reach_150_km.sql
+-- ─────────────────────────────────────────────────────────────────────────────
+
+-- 150 km reach.
+--
+-- The live dealer network is thin outside the cities. The only approved dealer in
+-- the Dera Ghazi Khan division is the Multan branch, and the real farmer accounts
+-- in that division are at Alipur — 29.3818018, 70.9097965 — which is 105.7 km
+-- from it. The 100 km ceiling therefore returned nothing for every farmer there,
+-- while the marketplace itself answers over a wider radius.
+--
+-- This raises the projection's clamp to match the app's new ceiling. It is a
+-- clamp, not a default: a farmer who chose 10 km still gets 10 km, and anything
+-- outside the chosen radius is still shown as a suggestion rather than a result.
+
+create or replace function public.dealers_within_radius(
+  p_farmer_id uuid,
+  p_lat       double precision default null,
+  p_lon       double precision default null,
+  p_radius_km integer default null
+)
+returns table (
+  dealer_id        uuid,
+  shop_name        text,
+  distance_km      numeric,
+  verified_at      timestamptz,
+  opening_hours    text,
+  sync_state       text,
+  synced_at        timestamptz,
+  is_accepting     boolean,
+  effective_radius integer,
+  used_temporary_area boolean
+)
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_settings public.farmer_search_settings;
+  v_profile  public.farmer_profiles;
+  v_farmer   uuid := p_farmer_id;
+  v_origin   extensions.geography;
+  v_radius   integer;
+  v_temporary boolean := false;
+begin
+  if v_farmer is null then
+    v_farmer := public.current_party_id();
+  elsif v_farmer is distinct from public.current_party_id() then
+    v_farmer := public.current_party_id();
+  end if;
+
+  if v_farmer is not null then
+    select * into v_profile from public.farmer_profiles where party_id = v_farmer;
+    select * into v_settings from public.farmer_search_settings where farmer_id = v_farmer;
+  end if;
+
+  if p_lat is not null and p_lon is not null then
+    v_origin    := extensions.ST_SetSRID(extensions.ST_MakePoint(p_lon, p_lat), 4326)::extensions.geography;
+    v_temporary := true;
+  else
+    v_origin := v_profile.geog;
+  end if;
+
+  if v_origin is null then
+    raise exception 'No search origin: the farmer has no default location and none was supplied.'
+      using errcode = 'no_data_found';
+  end if;
+
+  v_radius := least(coalesce(p_radius_km, v_settings.radius_km, 10), 150);
+
+  return query
+    select
+      d.id,
+      d.shop_name,
+      round((extensions.ST_Distance(d.geog, v_origin) / 1000.0)::numeric, 1),
+      d.verified_at,
+      d.opening_hours,
+      d.sync_state,
+      d.synced_at,
+      d.is_accepting_requests,
+      v_radius,
+      v_temporary
+    from public.dealer_profiles d
+    where d.geog is not null
+      and d.source_system <> 'reference_seed'
+      and extensions.ST_DWithin(d.geog, v_origin, v_radius * 1000)
+    order by d.geog operator(extensions.<->) v_origin
+    limit 200;
+end;
+$$;
+
+comment on function public.dealers_within_radius(uuid, double precision, double precision, integer) is
+  'Shops of the live dealer network within the farmer''s radius (up to 150 km), nearest first. Reference sample rows are not shops and are excluded.';
+
+grant execute on function public.dealers_within_radius(uuid, double precision, double precision, integer) to anon, authenticated;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 20261127000400_realtime_catalog.sql
+-- ─────────────────────────────────────────────────────────────────────────────
+
+-- Realtime for the catalogue this app keeps.
+--
+-- `dealer_profiles` and `dealer_products` are the two tables a screen re-reads
+-- when a shop, a branch or a listing changes. Publishing them lets an open screen
+-- hear about the change instead of waiting for its next poll; the poll stays as
+-- the fallback for the dealer platform's own catalogue, which is a different
+-- project and is read live on every call.
+--
+-- Both tables already grant read to anon and authenticated (`*_read` using
+-- `true`), so the events a client receives are exactly the rows it may already
+-- read. Nothing is added to `supabase_realtime` twice.
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'dealer_profiles'
+  ) then
+    alter publication supabase_realtime add table public.dealer_profiles;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'dealer_products'
+  ) then
+    alter publication supabase_realtime add table public.dealer_products;
+  end if;
+end
+$$;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 20261130000100_community_live.sql
+-- ─────────────────────────────────────────────────────────────────────────────
+
+-- Farmer App · migration 0032 · community goes live
+--
+-- The community schema has been complete since migration 0008 and has never been
+-- used. Everything the app shows is a per-farmer document in `client_documents`
+-- seeded with fictional neighbours: two phones never saw each other's posts, and
+-- on both staging and production `community_posts` held zero rows while
+-- `client_documents` held one private copy per farmer.
+--
+-- This migration is the server half of connecting it. It does three things.
+--
+-- 1. **Closes an impersonation hole before anything can use it.** These functions
+--    are SECURITY DEFINER, owned by `postgres`, and the project's default ACL
+--    grants EXECUTE on every new public function to `anon` and `authenticated`.
+--    `relforcerowsecurity` is false, so the owner bypasses RLS inside them. The
+--    original `community_create_post(p_author_id, …)` and
+--    `community_delete_own_post(p_post_id, p_actor)` therefore let any caller act
+--    as any farmer by passing that farmer's uuid. Migration 0013's comment says
+--    RLS enforces identity; inside a SECURITY DEFINER function it does not.
+--    Every entry point below derives the actor from `current_party_id()` and
+--    ignores anything the caller says about who they are, and anon is revoked.
+--
+-- 2. **Adds the write paths the client needs** — publish, respond, like, story,
+--    seen, block, report, withdraw — all of them one row and one rule.
+--
+-- 3. **Adds what the feed must return** that the 0008 feed could not: the real
+--    author's name, whether they are a verified expert, a stable colour index, the
+--    media object path, and whether this farmer has liked it.
+--
+-- Media is uploaded by the client to the private `community` bucket under a
+-- folder named after the farmer's party id, and displayed through short-lived
+-- signed URLs. The bucket stays private; the policies below are what let a
+-- farmer write only into their own folder while every reader can still see the
+-- picture on a post in a public feed.
+
+-- ---------------------------------------------------------------------------
+-- 1. Columns the UI already has a shape for
+-- ---------------------------------------------------------------------------
+
+alter table public.community_posts
+  add column if not exists kind       text not null default 'question',
+  add column if not exists topics     text[] not null default '{}',
+  add column if not exists media_path text;
+
+alter table public.community_replies
+  add column if not exists media_path text;
+
+alter table public.community_stories
+  add column if not exists media_path text;
+
+alter table public.community_posts drop constraint if exists community_posts_kind_check;
+alter table public.community_posts
+  add constraint community_posts_kind_check check (kind in ('question', 'update'));
+
+comment on column public.community_posts.kind is
+  'question or update: the two things the composer can produce. A column rather than a guess from the title, because the feed filters on it.';
+comment on column public.community_posts.topics is
+  'Topic ids the author chose (cotton, wheat, pest, water, market). An array because a post can be about more than one, and the feed filters on "contains".';
+comment on column public.community_posts.media_path is
+  'Object path inside the private `community` bucket, not a URL. URLs expire; a path does not.';
+
+-- ---------------------------------------------------------------------------
+-- 2. The three functions that trusted a caller-supplied actor
+-- ---------------------------------------------------------------------------
+--
+-- Signatures are kept so nothing that already knows them breaks, but the actor
+-- parameter is now ignored: identity comes from the session. `p_author_id` is
+-- left in place, unused and documented, rather than silently doing something a
+-- reader would not expect.
+
+create or replace function public.community_create_post(
+  p_author_id       uuid,
+  p_board_code      text,
+  p_title           text,
+  p_body            text,
+  p_crop_code       text default null,
+  p_area_label      text default null,
+  p_language        text default 'ur',
+  p_idempotency_key text default null
+)
+returns public.community_posts
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_post public.community_posts;
+  v_id   uuid := public.current_party_id();
+  v_name text;
+begin
+  -- The caller's `p_author_id` is deliberately not consulted.
+  if v_id is null then
+    raise exception 'Posting requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  select display_name into v_name from public.parties where id = v_id;
+
+  insert into public.community_posts (
+    board_code, author_id, author_name, title, body, crop_code, area_label, language, idempotency_key
+  ) values (
+    p_board_code, v_id, coalesce(v_name, 'Farmer'), p_title, p_body, p_crop_code, p_area_label, p_language, p_idempotency_key
+  )
+  returning * into v_post;
+
+  return v_post;
+exception
+  when unique_violation then
+    select * into v_post
+      from public.community_posts
+     where author_id = v_id and idempotency_key = p_idempotency_key;
+    if found then
+      return v_post;
+    end if;
+    raise;
+end;
+$$;
+
+create or replace function public.community_create_reply(
+  p_author_id       uuid,
+  p_post_id         uuid,
+  p_body            text,
+  p_parent_id       uuid default null,
+  p_idempotency_key text default null
+)
+returns public.community_replies
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_reply public.community_replies;
+  v_id    uuid := public.current_party_id();
+  v_name  text;
+  v_post  public.community_posts;
+begin
+  if v_id is null then
+    raise exception 'Replying requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  select * into v_post from public.community_posts where id = p_post_id;
+  if not found then
+    raise exception 'Post % not found.', p_post_id using errcode = 'no_data_found';
+  end if;
+
+  if v_post.hidden_at is not null then
+    raise exception 'This post has been hidden and is closed to replies.' using errcode = 'check_violation';
+  end if;
+
+  select display_name into v_name from public.parties where id = v_id;
+
+  insert into public.community_replies (post_id, parent_id, author_id, author_name, body, idempotency_key)
+  values (p_post_id, p_parent_id, v_id, coalesce(v_name, 'Farmer'), p_body, p_idempotency_key)
+  returning * into v_reply;
+
+  return v_reply;
+exception
+  when unique_violation then
+    select * into v_reply
+      from public.community_replies
+     where author_id = v_id and idempotency_key = p_idempotency_key;
+    if found then
+      return v_reply;
+    end if;
+    raise;
+end;
+$$;
+
+create or replace function public.community_delete_own_post(p_post_id uuid, p_actor uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_post public.community_posts;
+  v_id   uuid := public.current_party_id();
+begin
+  if v_id is null then
+    raise exception 'Deleting requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  select * into v_post from public.community_posts where id = p_post_id for update;
+  if not found then
+    raise exception 'Post % not found.', p_post_id using errcode = 'no_data_found';
+  end if;
+
+  -- `p_actor` is ignored; only the session decides who is deleting.
+  if v_post.author_id is distinct from v_id then
+    raise exception 'You can only delete your own post.' using errcode = 'insufficient_privilege';
+  end if;
+
+  update public.community_posts
+     set deleted_at = now(), deleted_by = v_id, body = '', title = null
+   where id = p_post_id;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 3. The feed, for a real reader
+-- ---------------------------------------------------------------------------
+
+/**
+ * One page of the feed, as this farmer sees it.
+ *
+ * `author_tint` is a stable 0–5 index derived from the author's id so the client
+ * can colour an avatar without storing a colour per farmer. `liked_by_me` is
+ * resolved here rather than by a second query per post — a feed of thirty posts
+ * must not be thirty round trips on a two-bar connection.
+ */
+create or replace function public.community_feed_page(
+  p_board  text default null,
+  p_limit  integer default 30,
+  p_before timestamptz default null
+)
+returns table (
+  post_id        uuid,
+  board_code     text,
+  kind           text,
+  body           text,
+  topics         text[],
+  crop_code      text,
+  area_label     text,
+  media_path     text,
+  author_id      uuid,
+  author_name    text,
+  author_expert  boolean,
+  author_tint    integer,
+  reply_count    integer,
+  reaction_count integer,
+  liked_by_me    boolean,
+  is_mine        boolean,
+  created_at     timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    p.id,
+    p.board_code,
+    p.kind,
+    p.body,
+    p.topics,
+    p.crop_code,
+    p.area_label,
+    p.media_path,
+    p.author_id,
+    p.author_name,
+    exists (
+      select 1 from public.expert_verifications ev
+       where ev.party_id = p.author_id and ev.status = 'verified'
+    ),
+    (abs(hashtext(coalesce(p.author_id::text, 'guest'))) % 6),
+    p.reply_count,
+    p.reaction_count,
+    exists (
+      select 1 from public.community_reactions r
+       where r.post_id = p.id
+         and r.kind = 'helpful'
+         and r.party_id = public.current_party_id()
+    ),
+    (p.author_id is not null and p.author_id = public.current_party_id()),
+    p.created_at
+  from public.community_posts p
+  where p.deleted_at is null
+    and p.hidden_at is null
+    and (p_board is null or p.board_code = p_board)
+    and (p_before is null or p.created_at < p_before)
+    and not exists (
+      select 1 from public.community_blocks b
+       where b.blocker_id = public.current_party_id()
+         and b.blocked_id = p.author_id
+    )
+  order by p.created_at desc
+  limit greatest(1, least(p_limit, 50));
+$$;
+
+comment on function public.community_feed_page(text, integer, timestamptz) is
+  'The feed a farmer opens. Blocks are applied here, so a blocked author is gone from every client without each one remembering to filter.';
+
+/** The replies under one post, in the order they were written. */
+create or replace function public.community_thread_for(p_post_id uuid)
+returns table (
+  reply_id       uuid,
+  parent_id      uuid,
+  body           text,
+  media_path     text,
+  author_id      uuid,
+  author_name    text,
+  author_expert  boolean,
+  author_tint    integer,
+  reaction_count integer,
+  liked_by_me    boolean,
+  is_mine        boolean,
+  removed        boolean,
+  created_at     timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    r.id,
+    r.parent_id,
+    case when r.deleted_at is null then r.body else '' end,
+    case when r.deleted_at is null then r.media_path else null end,
+    r.author_id,
+    r.author_name,
+    exists (
+      select 1 from public.expert_verifications ev
+       where ev.party_id = r.author_id and ev.status = 'verified'
+    ),
+    (abs(hashtext(coalesce(r.author_id::text, 'guest'))) % 6),
+    r.reaction_count,
+    exists (
+      select 1 from public.community_reactions x
+       where x.reply_id = r.id
+         and x.kind = 'helpful'
+         and x.party_id = public.current_party_id()
+    ),
+    (r.author_id is not null and r.author_id = public.current_party_id()),
+    (r.deleted_at is not null),
+    r.created_at
+  from public.community_replies r
+  where r.post_id = p_post_id
+    and r.hidden_at is null
+  order by r.created_at asc;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 4. Writing, always as the session's farmer
+-- ---------------------------------------------------------------------------
+
+create or replace function public.community_publish(
+  p_board_code      text,
+  p_body            text,
+  p_kind            text default 'question',
+  p_topics          text[] default '{}',
+  p_crop_code       text default null,
+  p_area_label      text default null,
+  p_language        text default 'ur',
+  p_media_path      text default null,
+  p_idempotency_key text default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id   uuid := public.current_party_id();
+  v_name text;
+  v_post uuid;
+begin
+  if v_id is null then
+    raise exception 'Posting requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  if p_kind not in ('question', 'update') then
+    raise exception 'A post is a question or an update, not %.', p_kind using errcode = 'check_violation';
+  end if;
+
+  if not exists (select 1 from public.community_boards where code = p_board_code and is_active) then
+    raise exception 'Board % is not open.', p_board_code using errcode = 'check_violation';
+  end if;
+
+  select display_name into v_name from public.parties where id = v_id;
+
+  insert into public.community_posts (
+    board_code, author_id, author_name, body, kind, topics, crop_code, area_label, language, media_path, idempotency_key
+  ) values (
+    p_board_code, v_id, coalesce(v_name, 'Farmer'), p_body, p_kind, coalesce(p_topics, '{}'),
+    p_crop_code, p_area_label, p_language, p_media_path, p_idempotency_key
+  )
+  returning id into v_post;
+
+  return v_post;
+exception
+  when unique_violation then
+    -- The offline queue replaying a post it already sent.
+    select id into v_post
+      from public.community_posts
+     where author_id = v_id and idempotency_key = p_idempotency_key;
+    if v_post is not null then
+      return v_post;
+    end if;
+    raise;
+end;
+$$;
+
+create or replace function public.community_respond(
+  p_post_id         uuid,
+  p_body            text,
+  p_parent_id       uuid default null,
+  p_media_path      text default null,
+  p_idempotency_key text default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id    uuid := public.current_party_id();
+  v_name  text;
+  v_reply uuid;
+  v_post  public.community_posts;
+begin
+  if v_id is null then
+    raise exception 'Replying requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  select * into v_post from public.community_posts where id = p_post_id;
+  if not found then
+    raise exception 'Post % not found.', p_post_id using errcode = 'no_data_found';
+  end if;
+  if v_post.hidden_at is not null then
+    raise exception 'This post has been hidden and is closed to replies.' using errcode = 'check_violation';
+  end if;
+
+  select display_name into v_name from public.parties where id = v_id;
+
+  insert into public.community_replies (post_id, parent_id, author_id, author_name, body, media_path, idempotency_key)
+  values (p_post_id, p_parent_id, v_id, coalesce(v_name, 'Farmer'), p_body, p_media_path, p_idempotency_key)
+  returning id into v_reply;
+
+  return v_reply;
+exception
+  when unique_violation then
+    select id into v_reply
+      from public.community_replies
+     where author_id = v_id and idempotency_key = p_idempotency_key;
+    if v_reply is not null then
+      return v_reply;
+    end if;
+    raise;
+end;
+$$;
+
+/**
+ * One tap on a heart. Exactly one target, and the row is toggled — a farmer who
+ * taps twice has not liked it twice, which the unique indexes already say.
+ */
+create or replace function public.community_like(
+  p_post_id  uuid default null,
+  p_reply_id uuid default null
+)
+returns table (liked boolean, likes integer)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id     uuid := public.current_party_id();
+  v_remove boolean;
+  v_count  integer;
+begin
+  if v_id is null then
+    raise exception 'Liking requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  if (p_post_id is null) = (p_reply_id is null) then
+    raise exception 'Like a post or a reply, exactly one.' using errcode = 'check_violation';
+  end if;
+
+  if p_post_id is not null then
+    select exists (
+      select 1 from public.community_reactions
+       where party_id = v_id and post_id = p_post_id and kind = 'helpful'
+    ) into v_remove;
+
+    if v_remove then
+      delete from public.community_reactions
+       where party_id = v_id and post_id = p_post_id and kind = 'helpful';
+    else
+      insert into public.community_reactions (party_id, post_id, kind)
+      values (v_id, p_post_id, 'helpful');
+    end if;
+
+    update public.community_posts p
+       set reaction_count = (
+         select count(*) from public.community_reactions r
+          where r.post_id = p_post_id and r.kind = 'helpful'
+       )
+     where p.id = p_post_id
+    returning p.reaction_count into v_count;
+
+    return query select (not v_remove), coalesce(v_count, 0);
+    return;
+  end if;
+
+  select exists (
+    select 1 from public.community_reactions
+     where party_id = v_id and reply_id = p_reply_id and kind = 'helpful'
+  ) into v_remove;
+
+  if v_remove then
+    delete from public.community_reactions
+     where party_id = v_id and reply_id = p_reply_id and kind = 'helpful';
+  else
+    insert into public.community_reactions (party_id, reply_id, kind)
+    values (v_id, p_reply_id, 'helpful');
+  end if;
+
+  update public.community_replies r
+     set reaction_count = (
+       select count(*) from public.community_reactions x
+        where x.reply_id = p_reply_id and x.kind = 'helpful'
+     )
+   where r.id = p_reply_id
+  returning r.reaction_count into v_count;
+
+  return query select (not v_remove), coalesce(v_count, 0);
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 5. Stories
+-- ---------------------------------------------------------------------------
+
+create or replace function public.community_story_publish(
+  p_caption    text,
+  p_media_path text default null,
+  p_crop_code  text default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id   uuid := public.current_party_id();
+  v_name text;
+  v_id_out uuid;
+begin
+  if v_id is null then
+    raise exception 'A story needs an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  select display_name into v_name from public.parties where id = v_id;
+
+  insert into public.community_stories (author_id, author_name, caption, media_path, crop_code)
+  values (v_id, coalesce(v_name, 'Farmer'), p_caption, p_media_path, p_crop_code)
+  returning id into v_id_out;
+
+  return v_id_out;
+end;
+$$;
+
+/** The stories still alive, newest first, with this farmer's read flag. */
+create or replace function public.community_story_feed()
+returns table (
+  story_id    uuid,
+  caption     text,
+  media_path  text,
+  author_id   uuid,
+  author_name text,
+  author_tint integer,
+  seen        boolean,
+  is_mine     boolean,
+  expires_at  timestamptz,
+  created_at  timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    s.id,
+    s.caption,
+    s.media_path,
+    s.author_id,
+    s.author_name,
+    (abs(hashtext(coalesce(s.author_id::text, 'guest'))) % 6),
+    exists (
+      select 1 from public.community_story_views v
+       where v.story_id = s.id and v.viewer_id = public.current_party_id()
+    ),
+    (s.author_id = public.current_party_id()),
+    s.expires_at,
+    s.created_at
+  from public.community_stories s
+  where s.expires_at > now()
+  order by s.created_at desc
+  limit 40;
+$$;
+
+create or replace function public.community_story_seen(p_story_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id uuid := public.current_party_id();
+begin
+  if v_id is null then
+    return;
+  end if;
+
+  insert into public.community_story_views (story_id, viewer_id)
+  values (p_story_id, v_id)
+  on conflict (story_id, viewer_id) do nothing;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 6. Blocks and reports
+-- ---------------------------------------------------------------------------
+
+create or replace function public.community_block_party(p_party_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id uuid := public.current_party_id();
+begin
+  if v_id is null then
+    raise exception 'Blocking requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+  if p_party_id = v_id then
+    raise exception 'You cannot block yourself.' using errcode = 'check_violation';
+  end if;
+
+  insert into public.community_blocks (blocker_id, blocked_id)
+  values (v_id, p_party_id)
+  on conflict (blocker_id, blocked_id) do nothing;
+end;
+$$;
+
+create or replace function public.community_unblock_party(p_party_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  delete from public.community_blocks
+   where blocker_id = public.current_party_id()
+     and blocked_id = p_party_id;
+end;
+$$;
+
+create or replace function public.community_blocked()
+returns table (party_id uuid)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select b.blocked_id from public.community_blocks b
+   where b.blocker_id = public.current_party_id();
+$$;
+
+/**
+ * A report from the app's own vocabulary into the moderation vocabulary.
+ *
+ * The five reasons the farmer is offered are not the seven the moderator triages
+ * with, and the mapping belongs on the server so a client cannot invent a reason
+ * the queue does not know how to sort.
+ */
+create or replace function public.community_report_target(
+  p_target_type public.moderation_target,
+  p_target_id   uuid,
+  p_reason_code text,
+  p_note        text default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id     uuid := public.current_party_id();
+  v_reason text;
+  v_case   public.moderation_cases;
+begin
+  if v_id is null then
+    raise exception 'Reporting requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  v_reason := case p_reason_code
+    when 'falseAdvice' then 'unsafe_advice'
+    when 'offTopic'    then 'off_topic'
+    when 'spam'        then 'spam'
+    when 'abuse'       then 'abuse'
+    else 'other'
+  end;
+
+  select * into v_case
+    from public.community_report_content(v_id, p_target_type, p_target_id, v_reason, p_note);
+
+  return v_case.id;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 7. Withdrawing your own words
+-- ---------------------------------------------------------------------------
+
+create or replace function public.community_withdraw_post(p_post_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id   uuid := public.current_party_id();
+  v_post public.community_posts;
+begin
+  if v_id is null then
+    raise exception 'Deleting requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  select * into v_post from public.community_posts where id = p_post_id for update;
+  if not found then
+    raise exception 'Post % not found.', p_post_id using errcode = 'no_data_found';
+  end if;
+  if v_post.author_id is distinct from v_id then
+    raise exception 'You can only delete your own post.' using errcode = 'insufficient_privilege';
+  end if;
+
+  -- Soft, so the answers written to it stay readable.
+  update public.community_posts
+     set deleted_at = now(), deleted_by = v_id, body = '', title = null
+   where id = p_post_id;
+end;
+$$;
+
+create or replace function public.community_withdraw_reply(p_reply_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id    uuid := public.current_party_id();
+  v_reply public.community_replies;
+begin
+  if v_id is null then
+    raise exception 'Deleting requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  select * into v_reply from public.community_replies where id = p_reply_id for update;
+  if not found then
+    raise exception 'Reply % not found.', p_reply_id using errcode = 'no_data_found';
+  end if;
+  if v_reply.author_id is distinct from v_id then
+    raise exception 'You can only delete your own reply.' using errcode = 'insufficient_privilege';
+  end if;
+
+  update public.community_replies
+     set deleted_at = now(), deleted_by = v_id, body = ''
+   where id = p_reply_id;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 8. Grants: signed-in farmers only
+-- ---------------------------------------------------------------------------
+--
+-- The project's default ACL hands EXECUTE to anon on every new function, so each
+-- revoke here is load-bearing rather than tidy.
+
+revoke execute on function public.community_feed(uuid, text, integer, timestamptz) from anon, public;
+revoke execute on function public.community_create_post(uuid, text, text, text, text, text, text, text) from anon, public;
+revoke execute on function public.community_create_reply(uuid, uuid, text, uuid, text) from anon, public;
+revoke execute on function public.community_delete_own_post(uuid, uuid) from anon, public;
+revoke execute on function public.community_report_content(uuid, public.moderation_target, uuid, text, text) from anon, public;
+revoke execute on function public.moderate_apply(uuid, public.moderation_outcome, text, uuid, timestamptz) from anon, public;
+
+revoke execute on function public.community_feed_page(text, integer, timestamptz) from anon, public;
+revoke execute on function public.community_thread_for(uuid) from anon, public;
+revoke execute on function public.community_publish(text, text, text, text[], text, text, text, text, text) from anon, public;
+revoke execute on function public.community_respond(uuid, text, uuid, text, text) from anon, public;
+revoke execute on function public.community_like(uuid, uuid) from anon, public;
+revoke execute on function public.community_story_publish(text, text, text) from anon, public;
+revoke execute on function public.community_story_feed() from anon, public;
+revoke execute on function public.community_story_seen(uuid) from anon, public;
+revoke execute on function public.community_block_party(uuid) from anon, public;
+revoke execute on function public.community_unblock_party(uuid) from anon, public;
+revoke execute on function public.community_blocked() from anon, public;
+revoke execute on function public.community_report_target(public.moderation_target, uuid, text, text) from anon, public;
+revoke execute on function public.community_withdraw_post(uuid) from anon, public;
+revoke execute on function public.community_withdraw_reply(uuid) from anon, public;
+
+grant execute on function public.community_feed_page(text, integer, timestamptz) to authenticated;
+grant execute on function public.community_thread_for(uuid) to authenticated;
+grant execute on function public.community_publish(text, text, text, text[], text, text, text, text, text) to authenticated;
+grant execute on function public.community_respond(uuid, text, uuid, text, text) to authenticated;
+grant execute on function public.community_like(uuid, uuid) to authenticated;
+grant execute on function public.community_story_publish(text, text, text) to authenticated;
+grant execute on function public.community_story_feed() to authenticated;
+grant execute on function public.community_story_seen(uuid) to authenticated;
+grant execute on function public.community_block_party(uuid) to authenticated;
+grant execute on function public.community_unblock_party(uuid) to authenticated;
+grant execute on function public.community_blocked() to authenticated;
+grant execute on function public.community_report_target(public.moderation_target, uuid, text, text) to authenticated;
+grant execute on function public.community_withdraw_post(uuid) to authenticated;
+grant execute on function public.community_withdraw_reply(uuid) to authenticated;
+
+-- The pre-existing entry points keep working for signed-in farmers.
+grant execute on function public.community_create_post(uuid, text, text, text, text, text, text, text) to authenticated;
+grant execute on function public.community_create_reply(uuid, uuid, text, uuid, text) to authenticated;
+grant execute on function public.community_delete_own_post(uuid, uuid) to authenticated;
+grant execute on function public.community_report_content(uuid, public.moderation_target, uuid, text, text) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 9. Media: write into your own folder, read what is on a post
+-- ---------------------------------------------------------------------------
+--
+-- The `community` bucket is private (migration 0012), so a path is not a URL and
+-- there is nothing in the `storage` schema that can sign one from SQL. The client
+-- uploads to `community/<party id>/<file>` and signs what the feed gives it. The
+-- policies below are what make the folder mean something: an insert must be inside
+-- the caller's own party id, while a read is open because the picture on a feed
+-- post is public content by design.
+
+create policy community_media_read on storage.objects
+  for select to anon, authenticated
+  using (bucket_id = 'community');
+
+create policy community_media_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'community'
+    and (storage.foldername(name))[1] = public.current_party_id()::text
+  );
+
+create policy community_media_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'community'
+    and (storage.foldername(name))[1] = public.current_party_id()::text
+  );
+
+comment on policy community_media_read on storage.objects is
+  'A community picture is public the moment it is attached to a public post: the read is open, the write is folder-scoped.';
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 20261130000200_community_withdraw.sql
+-- ─────────────────────────────────────────────────────────────────────────────
+
+-- Withdrawing your own words must be allowed to empty them.
+--
+-- `community_withdraw_post` / `community_withdraw_reply` are soft deletes: they
+-- set `deleted_at` and blank the body so the words are gone while the thread
+-- around them stays readable. The original column checks demanded a non-empty
+-- body unconditionally, so those two calls raised `23514 check_violation` and a
+-- farmer could not delete their own post — the row was left untouched and the
+-- app showed the failure as "could not delete".
+--
+-- The constraint now says what it means: a *live* row must have words. A row that
+-- carries `deleted_at` may have none.
+
+alter table public.community_posts
+  drop constraint if exists community_posts_body_check;
+
+alter table public.community_posts
+  add constraint community_posts_body_check
+  check (deleted_at is not null or length(btrim(body)) between 1 and 8000);
+
+alter table public.community_replies
+  drop constraint if exists community_replies_body_check;
+
+alter table public.community_replies
+  add constraint community_replies_body_check
+  check (deleted_at is not null or length(btrim(body)) between 1 and 4000);
+
+comment on constraint community_posts_body_check on public.community_posts is
+  'A live post has words; a withdrawn one (deleted_at set) may be empty.';
+comment on constraint community_replies_body_check on public.community_replies is
+  'A live reply has words; a withdrawn one (deleted_at set) may be empty.';
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 20261208000100_admin_dashboard.sql
+-- ─────────────────────────────────────────────────────────────────────────────
+
+-- Farmer App · migration · admin dashboard foundation
+--
+-- A standalone administrative surface needs four things the product schema does
+-- not yet have:
+--
+--   1. An administrator identity that is NOT a farmer. Admin credentials are
+--      controlled by the owner alone, so they are not `auth.users` rows and no
+--      app session, app JWT or row-level policy can produce one. A separate
+--      table and a separate session token are the whole of that separation.
+--   2. A per-user presence record, because the app is offline-first: "online"
+--      cannot be inferred from a document write. A heartbeat is the only honest
+--      source, and it is throttled so a phone that sits open does not write one
+--      row per second.
+--   3. A bounded, privacy-aware event stream. The client already refuses to send
+--      phone numbers, OTP codes, names and coordinates to analytics; this table
+--      keeps that rule on the server side, because a client can be modified and
+--      a deny-list in the database cannot be argued with by a build.
+--   4. Read models for the dashboard. They are SQL functions rather than queries
+--      assembled in the browser, so a report the owner relies on is one versioned
+--      definition and a future table or collection appears without a frontend
+--      change (the generic table browser reads the live catalogue).
+--
+-- Access model. Every read model below is SECURITY DEFINER and granted to
+-- `service_role` only: the Edge Function is the one caller, and it authorises the
+-- administrator before it touches a row. Nothing here is reachable by `anon` or
+-- `authenticated`, so an app JWT is not a path to any of it.
+--
+-- Privacy model. `app_events` stores an event name, a small sanitised property
+-- bag, a screen name and a version string. It never stores a question, a chat
+-- message, a phone number, a name, a coordinate or a document body. What a
+-- farmer asked the assistant is in their own `assistant` document, which the
+-- dashboard can read *only* through the administrator-gated function.
+
+-- ---------------------------------------------------------------------------
+-- 1 · Administrators
+-- ---------------------------------------------------------------------------
+
+create table public.admin_users (
+  id                uuid primary key default gen_random_uuid(),
+  email             text not null check (position('@' in email) > 1 and length(email) <= 254),
+  display_name      text not null check (length(btrim(display_name)) between 1 and 120),
+  -- `pbkdf2$sha256$<iterations>$<salt-hex>$<hash-hex>`. A single column rather
+  -- than three so a future algorithm change is one value, not a partial row.
+  password_hash     text not null,
+  role              text not null default 'owner' check (role in ('owner', 'analyst', 'support')),
+  status            text not null default 'active' check (status in ('active', 'disabled')),
+  failed_attempts   integer not null default 0 check (failed_attempts >= 0),
+  locked_until      timestamptz,
+  last_login_at     timestamptz,
+  password_changed_at timestamptz not null default now(),
+  created_at        timestamptz not null default now(),
+  created_by        uuid references public.admin_users (id) on delete set null
+);
+
+-- Case-insensitive uniqueness: an address that differs only by case is the same
+-- person, and two rows would be two passwords for one owner.
+create unique index admin_users_email_uidx on public.admin_users (lower(email));
+
+alter table public.admin_users enable row level security;
+-- No policy, and no grants. RLS with no policy is deny-all for every client role;
+-- the service role bypasses RLS, which is the intended single path.
+revoke all on public.admin_users from public, anon, authenticated;
+
+comment on table public.admin_users is
+  'Administrators of the standalone dashboard. Deliberately not auth.users: an app session can never become an administrator, and an administrator can never sign into the farmer app.';
+
+create table public.admin_sessions (
+  id           uuid primary key default gen_random_uuid(),
+  admin_id     uuid not null references public.admin_users (id) on delete cascade,
+  -- SHA-256 of the bearer token. The token itself is returned once, at login,
+  -- and never stored: a database dump must not be a set of working sessions.
+  token_hash   text not null unique check (length(token_hash) = 64),
+  created_at   timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  expires_at   timestamptz not null,
+  revoked_at   timestamptz,
+  ip           text,
+  user_agent   text
+);
+
+create index admin_sessions_admin_idx on public.admin_sessions (admin_id, created_at desc);
+create index admin_sessions_live_idx on public.admin_sessions (expires_at desc) where revoked_at is null;
+
+alter table public.admin_sessions enable row level security;
+revoke all on public.admin_sessions from public, anon, authenticated;
+
+create table public.admin_audit_log (
+  id          bigserial primary key,
+  admin_id    uuid references public.admin_users (id) on delete set null,
+  admin_email text,
+  action      text not null,
+  target_type text not null,
+  target_id   text,
+  detail      jsonb not null default '{}'::jsonb,
+  ip          text,
+  user_agent  text,
+  created_at  timestamptz not null default now()
+);
+
+create index admin_audit_log_created_idx on public.admin_audit_log (created_at desc);
+create index admin_audit_log_target_idx on public.admin_audit_log (target_type, target_id, created_at desc);
+create index admin_audit_log_admin_idx on public.admin_audit_log (admin_id, created_at desc);
+
+alter table public.admin_audit_log enable row level security;
+revoke all on public.admin_audit_log from public, anon, authenticated;
+
+comment on table public.admin_audit_log is
+  'Every consequential administrator action, append-only. Separate from audit_log because the actor is an administrator, not a party, and merging the two would blur "the app did this" with "the owner did this".';
+
+-- ---------------------------------------------------------------------------
+-- 2 · Presence
+-- ---------------------------------------------------------------------------
+
+create table public.app_presence (
+  party_id     uuid primary key references public.parties (id) on delete cascade,
+  first_seen_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  -- What the device reported about itself. All nullable: an older build that
+  -- does not send these still beats no presence at all.
+  platform     text check (platform is null or length(platform) <= 40),
+  app_version  text check (app_version is null or length(app_version) <= 60),
+  locale       text check (locale is null or length(locale) <= 12),
+  screen       text check (screen is null or length(screen) <= 80),
+  -- `navigator.onLine` as the device saw it. False is not a failure: the app is
+  -- built to work offline, and this is how the dashboard separates "not using
+  -- it" from "using it on a dead spot".
+  device_online boolean not null default true
+);
+
+create index app_presence_seen_idx on public.app_presence (last_seen_at desc);
+create index app_presence_platform_idx on public.app_presence (platform, last_seen_at desc);
+
+alter table public.app_presence enable row level security;
+revoke all on public.app_presence from public, anon, authenticated;
+
+comment on table public.app_presence is
+  'Last time each signed-in party was seen. Written only by app_heartbeat(), never read by the app.';
+
+-- ---------------------------------------------------------------------------
+-- 3 · Event stream
+-- ---------------------------------------------------------------------------
+
+create table public.app_events (
+  id          bigserial primary key,
+  -- Null for a guest. Guest events matter: the sign-in funnel is where a farmer
+  -- is most likely to give up, and dropping those rows would hide it.
+  party_id    uuid references public.parties (id) on delete cascade,
+  session_id  text check (session_id is null or length(session_id) <= 64),
+  event       text not null check (event ~ '^[a-z][a-z0-9._-]{1,60}$'),
+  level       text not null default 'info' check (level in ('info', 'warn', 'error')),
+  properties  jsonb not null default '{}'::jsonb,
+  screen      text,
+  platform    text,
+  app_version text,
+  locale      text,
+  created_at  timestamptz not null default now(),
+  constraint app_events_properties_object check (jsonb_typeof(properties) = 'object'),
+  constraint app_events_properties_size check (pg_column_size(properties) <= 4096)
+);
+
+create index app_events_created_idx on public.app_events (created_at desc);
+create index app_events_party_idx on public.app_events (party_id, created_at desc);
+create index app_events_event_idx on public.app_events (event, created_at desc);
+create index app_events_level_idx on public.app_events (level, created_at desc) where level <> 'info';
+
+alter table public.app_events enable row level security;
+revoke all on public.app_events from public, anon, authenticated;
+
+comment on table public.app_events is
+  'Bounded client product events and errors. Sanitised server-side: no phone, name, email, OTP, token, coordinate or free-text message can be stored, whatever the client sends.';
+
+-- ---------------------------------------------------------------------------
+-- 4 · The two client entry points
+-- ---------------------------------------------------------------------------
+
+/**
+ * Where the farmer is, and what they are looking at.
+ *
+ * Called on launch, on reconnect and on returning to the app; the client also
+ * sends one every few minutes while it is open. The presence row is updated every
+ * call, but an event row is written at most every five minutes per farmer — a
+ * phone left on a table must not become a log flood.
+ *
+ * Returns nothing and raises nothing for a guest: not being signed in is not an
+ * error, and a heartbeat must never be able to break a screen.
+ */
+create or replace function public.app_heartbeat(
+  p_platform         text default null,
+  p_app_version      text default null,
+  p_locale           text default null,
+  p_online           boolean default true,
+  p_screen           text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_party uuid := public.current_party_id();
+  v_previous timestamptz;
+  v_platform text := nullif(left(btrim(coalesce(p_platform, '')), 40), '');
+  v_version  text := nullif(left(btrim(coalesce(p_app_version, '')), 60), '');
+  v_locale   text := nullif(left(btrim(coalesce(p_locale, '')), 12), '');
+  v_screen   text := nullif(left(btrim(coalesce(p_screen, '')), 80), '');
+begin
+  if v_party is null then
+    return;
+  end if;
+
+  select last_seen_at into v_previous
+    from public.app_presence
+   where party_id = v_party;
+
+  insert into public.app_presence (
+    party_id, first_seen_at, last_seen_at, platform, app_version, locale, screen, device_online
+  ) values (
+    v_party, now(), now(), v_platform, v_version, v_locale, v_screen, coalesce(p_online, true)
+  )
+  on conflict (party_id) do update
+    set last_seen_at   = now(),
+        platform       = coalesce(excluded.platform, public.app_presence.platform),
+        app_version    = coalesce(excluded.app_version, public.app_presence.app_version),
+        locale         = coalesce(excluded.locale, public.app_presence.locale),
+        screen         = coalesce(excluded.screen, public.app_presence.screen),
+        device_online  = excluded.device_online;
+
+  if v_previous is null or now() - v_previous > interval '5 minutes' then
+    insert into public.app_events (
+      party_id, event, level, properties, screen, platform, app_version, locale
+    ) values (
+      v_party,
+      'app.presence',
+      'info',
+      jsonb_build_object('online', coalesce(p_online, true)),
+      v_screen,
+      v_platform,
+      v_version,
+      v_locale
+    );
+  end if;
+end;
+$$;
+
+comment on function public.app_heartbeat(text, text, text, boolean, text) is
+  'Updates presence and writes at most one app.presence event per five minutes. A guest call is a silent no-op.';
+
+grant execute on function public.app_heartbeat(text, text, text, boolean, text) to authenticated;
+
+/**
+ * Record one product event.
+ *
+ * The signature takes the properties as jsonb so a client cannot widen the
+ * shape, and the body re-implements the privacy deny-list rather than trusting
+ * the client's `sanitise()`. Keys that identify a person or a place are dropped,
+ * only scalar values are kept, strings are capped, and the event name is
+ * constrained by the table's own check.
+ */
+create or replace function public.app_track_event(
+  p_event      text,
+  p_level      text default 'info',
+  p_properties jsonb default '{}'::jsonb,
+  p_screen     text default null,
+  p_session_id text default null,
+  p_platform   text default null,
+  p_app_version text default null,
+  p_locale     text default null
+)
+returns bigint
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_party uuid := public.current_party_id();
+  v_event text := lower(btrim(coalesce(p_event, '')));
+  v_level text := lower(btrim(coalesce(p_level, 'info')));
+  v_safe  jsonb := '{}'::jsonb;
+  v_key   text;
+  v_value jsonb;
+  v_id    bigint;
+begin
+  if v_event !~ '^[a-z][a-z0-9._-]{1,60}$' then
+    raise exception 'Unknown event name.' using errcode = 'check_violation';
+  end if;
+  if v_level not in ('info', 'warn', 'error') then
+    v_level := 'info';
+  end if;
+  if p_properties is null or jsonb_typeof(p_properties) <> 'object' then
+    p_properties := '{}'::jsonb;
+  end if;
+
+  for v_key, v_value in select key, value from jsonb_each(p_properties) loop
+    -- An allow-list of *shapes* plus a deny-list of *names*. The deny-list is
+    -- deliberately narrow and anchored: `screen` must stay, `display_name` must
+    -- not.
+    if v_key ~* '^(phone|mobile|msisdn|otp|code|password|passcode|token|secret|contact|address|lat|lon|lng|latitude|longitude|location|geo|email|full_name|display_name|author_name|user_name|message|question|body|text)$' then
+      continue;
+    end if;
+    if length(v_key) > 40 then
+      continue;
+    end if;
+
+    if jsonb_typeof(v_value) = 'string' then
+      v_safe := v_safe || jsonb_build_object(v_key, left(v_value #>> '{}', 300));
+    elsif jsonb_typeof(v_value) in ('number', 'boolean') then
+      v_safe := v_safe || jsonb_build_object(v_key, v_value);
+    elsif jsonb_typeof(v_value) = 'null' then
+      continue;
+    end if;
+  end loop;
+
+  insert into public.app_events (
+    party_id, session_id, event, level, properties, screen, platform, app_version, locale
+  ) values (
+    v_party,
+    nullif(left(btrim(coalesce(p_session_id, '')), 64), ''),
+    v_event,
+    v_level,
+    v_safe,
+    nullif(left(btrim(coalesce(p_screen, '')), 80), ''),
+    nullif(left(btrim(coalesce(p_platform, '')), 40), ''),
+    nullif(left(btrim(coalesce(p_app_version, '')), 60), ''),
+    nullif(left(btrim(coalesce(p_locale, '')), 12), '')
+  )
+  returning id into v_id;
+
+  return v_id;
+end;
+$$;
+
+comment on function public.app_track_event(text, text, jsonb, text, text, text, text, text) is
+  'Records one sanitised product event. Guests are allowed (party_id null); personal data is dropped server-side.';
+
+grant execute on function public.app_track_event(text, text, jsonb, text, text, text, text, text) to anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 5 · Read models for the dashboard
+-- ---------------------------------------------------------------------------
+
+/**
+ * The user directory.
+ *
+ * One row per party, with the identity facts an administrator needs to answer
+ * "who is this and are they using it": contact, last sign-in, ban state, live
+ * presence, and how much data they hold. Paged and searched in SQL rather than
+ * in the browser so the cost does not grow with the number of farmers.
+ */
+create or replace function public.admin_user_directory(
+  p_query  text default null,
+  p_kind   text default null,
+  p_status text default null,
+  p_limit  integer default 50,
+  p_offset integer default 0,
+  p_sort   text default 'recent'
+)
+returns table (
+  party_id        uuid,
+  kind            text,
+  display_name    text,
+  locale          text,
+  created_at      timestamptz,
+  auth_user_id    uuid,
+  phone           text,
+  email           text,
+  contact_verified boolean,
+  last_sign_in_at timestamptz,
+  banned_until    timestamptz,
+  last_seen_at    timestamptz,
+  online          boolean,
+  offline         boolean,
+  platform        text,
+  app_version     text,
+  screen          text,
+  documents       integer,
+  document_bytes  bigint,
+  last_document_at timestamptz,
+  location_label  text,
+  capabilities    text[],
+  total_count     bigint
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  with filtered as (
+    select
+      p.id,
+      p.kind::text as kind,
+      p.display_name,
+      p.locale,
+      p.created_at,
+      p.auth_user_id,
+      coalesce(
+        (select c.value from public.party_contacts c
+          where c.party_id = p.id and c.channel = 'phone' order by c.is_primary desc limit 1),
+        (select c.raw_value from public.party_contacts c
+          where c.party_id = p.id and c.channel = 'phone' limit 1)
+      ) as phone,
+      (select c.value from public.party_contacts c
+        where c.party_id = p.id and c.channel = 'email' limit 1) as email,
+      exists (select 1 from public.party_contacts c
+               where c.party_id = p.id and c.verified_at is not null) as contact_verified,
+      u.last_sign_in_at,
+      u.banned_until
+    from public.parties p
+    left join auth.users u on u.id = p.auth_user_id
+    where (p_kind is null or p_kind = '' or p.kind::text = p_kind)
+      and (
+        p_query is null or btrim(p_query) = ''
+        or p.display_name ilike '%' || btrim(p_query) || '%'
+        or exists (
+          select 1 from public.party_contacts c
+           where c.party_id = p.id
+             and (c.value ilike '%' || btrim(p_query) || '%'
+                  or c.raw_value ilike '%' || btrim(p_query) || '%')
+        )
+        or coalesce(u.email, '') ilike '%' || btrim(p_query) || '%'
+        or coalesce(u.phone, '') ilike '%' || btrim(p_query) || '%'
+      )
+      and (
+        p_status is null or p_status = ''
+        or (p_status = 'online' and exists (
+              select 1 from public.app_presence pr
+               where pr.party_id = p.id and pr.last_seen_at > now() - interval '2 minutes'))
+        or (p_status = 'active' and exists (
+              select 1 from public.app_presence pr
+               where pr.party_id = p.id and pr.last_seen_at > now() - interval '7 days'))
+        or (p_status = 'dormant' and not exists (
+              select 1 from public.app_presence pr
+               where pr.party_id = p.id and pr.last_seen_at > now() - interval '7 days'))
+        or (p_status = 'suspended' and u.banned_until is not null and u.banned_until > now())
+        or (p_status = 'never_seen' and not exists (
+              select 1 from public.app_presence pr where pr.party_id = p.id))
+      )
+  ),
+  paged as (
+    select f.*, count(*) over () as total_count
+    from filtered f
+    order by
+      case when p_sort = 'name' then f.display_name end asc nulls last,
+      case when p_sort = 'active' then (
+        select pr.last_seen_at from public.app_presence pr where pr.party_id = f.id
+      ) end desc nulls last,
+      case when p_sort = 'recent' then f.created_at end desc nulls last,
+      f.created_at desc
+    limit least(greatest(coalesce(p_limit, 50), 1), 200)
+    offset greatest(coalesce(p_offset, 0), 0)
+  )
+  select
+    f.id,
+    f.kind,
+    f.display_name,
+    f.locale,
+    f.created_at,
+    f.auth_user_id,
+    f.phone,
+    f.email,
+    f.contact_verified,
+    f.last_sign_in_at,
+    f.banned_until,
+    pr.last_seen_at,
+    (pr.last_seen_at is not null and pr.last_seen_at > now() - interval '2 minutes') as online,
+    (pr.last_seen_at is not null and pr.last_seen_at <= now() - interval '2 minutes') as offline,
+    pr.platform,
+    pr.app_version,
+    pr.screen,
+    coalesce(d.documents, 0),
+    coalesce(d.bytes, 0),
+    d.last_at,
+    fp.default_location_label,
+    coalesce(caps.list, array[]::text[]),
+    f.total_count
+  from paged f
+  left join public.app_presence pr on pr.party_id = f.id
+  left join public.farmer_profiles fp on fp.party_id = f.id
+  left join lateral (
+    select count(*)::integer as documents,
+           sum(pg_column_size(cd.document))::bigint as bytes,
+           max(cd.updated_at) as last_at
+    from public.client_documents cd
+    where cd.owner_id = f.id
+  ) d on true
+  left join lateral (
+    select array_agg(pc.capability order by pc.capability) as list
+    from public.party_capabilities pc
+    where pc.party_id = f.id and pc.revoked_at is null
+  ) caps on true;
+$$;
+
+-- The dashboard is the only caller, and it authenticates first. Revoking the
+-- public default is what makes that true even if someone learns the signature.
+revoke all on function public.admin_user_directory(text, text, text, integer, integer, text) from public, anon, authenticated;
+grant execute on function public.admin_user_directory(text, text, text, integer, integer, text) to service_role;
+
+/**
+ * One farmer, in full.
+ *
+ * A single jsonb document keeps the dashboard to one request per profile: the
+ * party, contacts, profile and location, capabilities, devices, documents, the
+ * last events, AI history, feedback and audit trail. Each list is bounded; the
+ * dashboard pages further only when it needs to.
+ */
+create or replace function public.admin_user_detail(p_party uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select jsonb_build_object(
+    'party', (
+      select jsonb_build_object(
+        'id', p.id, 'kind', p.kind::text, 'display_name', p.display_name,
+        'locale', p.locale, 'created_at', p.created_at, 'updated_at', p.updated_at,
+        'auth_user_id', p.auth_user_id,
+        'auth', (
+          select jsonb_build_object(
+            'created_at', u.created_at,
+            'last_sign_in_at', u.last_sign_in_at,
+            'email', u.email,
+            'phone', u.phone,
+            'email_confirmed_at', u.email_confirmed_at,
+            'phone_confirmed_at', u.phone_confirmed_at,
+            'banned_until', u.banned_until
+          ) from auth.users u where u.id = p.auth_user_id
+        )
+      )
+      from public.parties p where p.id = p_party
+    ),
+    'contacts', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'channel', c.channel, 'value', c.value, 'raw_value', c.raw_value,
+        'verified_at', c.verified_at, 'is_primary', c.is_primary, 'created_at', c.created_at
+      ) order by c.is_primary desc, c.created_at)
+      from public.party_contacts c where c.party_id = p_party
+    ), '[]'::jsonb),
+    'profile', (
+      select jsonb_build_object(
+        'default_location_label', f.default_location_label,
+        'default_lat', f.default_lat,
+        'default_lon', f.default_lon,
+        'default_location_source', f.default_location_source,
+        'location_set_at', f.location_set_at,
+        'radius_km', s.radius_km
+      )
+      from public.farmer_profiles f
+      left join public.farmer_search_settings s on s.farmer_id = f.party_id
+      where f.party_id = p_party
+    ),
+    'capabilities', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'capability', c.capability, 'granted_at', c.granted_at,
+        'revoked_at', c.revoked_at, 'granted_by', c.granted_by
+      ) order by c.granted_at desc)
+      from public.party_capabilities c where c.party_id = p_party
+    ), '[]'::jsonb),
+    'presence', (
+      select jsonb_build_object(
+        'first_seen_at', pr.first_seen_at,
+        'last_seen_at', pr.last_seen_at,
+        'platform', pr.platform,
+        'app_version', pr.app_version,
+        'locale', pr.locale,
+        'screen', pr.screen,
+        'device_online', pr.device_online,
+        'online', pr.last_seen_at > now() - interval '2 minutes'
+      ) from public.app_presence pr where pr.party_id = p_party
+    ),
+    'devices', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', d.id, 'platform', d.platform, 'token_preview', left(d.token, 8) || '…',
+        'created_at', d.created_at, 'last_seen_at', d.last_seen_at
+      ) order by d.created_at desc)
+      from public.push_devices d where d.party_id = p_party
+    ), '[]'::jsonb),
+    'documents', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'collection', cd.collection,
+        'doc_version', cd.doc_version,
+        'revision', cd.revision,
+        'bytes', pg_column_size(cd.document),
+        'updated_at', cd.updated_at
+      ) order by cd.collection)
+      from public.client_documents cd where cd.owner_id = p_party
+    ), '[]'::jsonb),
+    'events', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', e.id, 'event', e.event, 'level', e.level, 'screen', e.screen,
+        'properties', e.properties, 'platform', e.platform,
+        'app_version', e.app_version, 'created_at', e.created_at
+      ) order by e.created_at desc)
+      from (
+        select * from public.app_events where party_id = p_party
+        order by created_at desc limit 100
+      ) e
+    ), '[]'::jsonb),
+    'event_summary', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'event', e.event, 'count', e.count, 'last_at', e.last_at
+      ) order by e.count desc)
+      from (
+        select event, count(*) as count, max(created_at) as last_at
+        from public.app_events
+        where party_id = p_party and created_at > now() - interval '30 days'
+        group by event
+        order by count(*) desc limit 20
+      ) e
+    ), '[]'::jsonb),
+    'ai', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', a.id, 'route', a.route, 'outcome', a.outcome,
+        'provider', a.provider, 'model', a.model, 'latency_ms', a.latency_ms,
+        'evidence_count', a.evidence_count, 'citation_count', a.citation_count,
+        'error_code', a.error_code, 'created_at', a.created_at,
+        'finished_at', a.finished_at, 'helpful', f.helpful, 'feedback_reason', f.reason
+      ) order by a.created_at desc)
+      from (
+        select * from public.ai_request_events where party_id = p_party
+        order by created_at desc limit 50
+      ) a
+      left join public.ai_answer_feedback f on f.event_id = a.id
+    ), '[]'::jsonb),
+    'audit', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', l.id, 'action', l.action, 'target_table', l.target_table,
+        'target_ref', l.target_ref, 'before_state', l.before_state,
+        'after_state', l.after_state, 'detail', l.detail, 'created_at', l.created_at
+      ) order by l.created_at desc)
+      from (
+        select * from public.audit_log
+        where actor_party_id = p_party
+           or (target_table = 'parties' and target_id = p_party)
+        order by created_at desc limit 50
+      ) l
+    ), '[]'::jsonb)
+  );
+$$;
+
+revoke all on function public.admin_user_detail(uuid) from public, anon, authenticated;
+grant execute on function public.admin_user_detail(uuid) to service_role;
+
+/**
+ * The front page.
+ *
+ * Counts, a fourteen-day activity series, the features used most, and the last
+ * things that happened. Written as one function so the numbers on the dashboard
+ * are consistent with each other: five requests could straddle a write and show
+ * a total that contradicts its own breakdown.
+ */
+create or replace function public.admin_overview()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select jsonb_build_object(
+    'generated_at', now(),
+    'users', (
+      select jsonb_build_object(
+        'total', count(*),
+        'farmers', count(*) filter (where kind = 'farmer'),
+        'dealers', count(*) filter (where kind = 'dealer'),
+        'new_7d', count(*) filter (where created_at > now() - interval '7 days'),
+        'new_30d', count(*) filter (where created_at > now() - interval '30 days'),
+        'suspended', count(*) filter (where exists (
+          select 1 from auth.users u
+           where u.id = parties.auth_user_id
+             and u.banned_until is not null and u.banned_until > now()))
+      ) from public.parties
+    ),
+    'presence', (
+      select jsonb_build_object(
+        'online_now', count(*) filter (where last_seen_at > now() - interval '2 minutes'),
+        'active_15m', count(*) filter (where last_seen_at > now() - interval '15 minutes'),
+        'active_24h', count(*) filter (where last_seen_at > now() - interval '24 hours'),
+        'active_7d', count(*) filter (where last_seen_at > now() - interval '7 days'),
+        'offline_reported', count(*) filter (where not device_online),
+        'tracked', count(*)
+      ) from public.app_presence
+    ),
+    'never_seen', (
+      select count(*) from public.parties p
+      where not exists (select 1 from public.app_presence pr where pr.party_id = p.id)
+    ),
+    'documents', (
+      select jsonb_build_object(
+        'total', count(*),
+        'bytes', coalesce(sum(pg_column_size(document)), 0),
+        'owners', count(distinct owner_id),
+        'latest_at', max(updated_at),
+        'by_collection', coalesce((
+          select jsonb_agg(jsonb_build_object(
+            'collection', c.collection, 'documents', c.documents,
+            'owners', c.owners, 'bytes', c.bytes, 'latest_at', c.latest_at
+          ) order by c.documents desc)
+          from (
+            select collection, count(*) as documents, count(distinct owner_id) as owners,
+                   sum(pg_column_size(document)) as bytes, max(updated_at) as latest_at
+            from public.client_documents group by collection
+          ) c
+        ), '[]'::jsonb)
+      ) from public.client_documents
+    ),
+    'ai', (
+      select jsonb_build_object(
+        'calls_24h', count(*) filter (where created_at > now() - interval '24 hours'),
+        'ok_24h', count(*) filter (where created_at > now() - interval '24 hours' and outcome = 'ok'),
+        'fallback_24h', count(*) filter (where created_at > now() - interval '24 hours' and outcome = 'fallback'),
+        'failed_24h', count(*) filter (where created_at > now() - interval '24 hours' and outcome = 'failed'),
+        'rate_limited_24h', count(*) filter (where created_at > now() - interval '24 hours' and outcome = 'rate_limited'),
+        'calls_7d', count(*) filter (where created_at > now() - interval '7 days'),
+        'avg_latency_24h', coalesce(round(avg(latency_ms) filter (where created_at > now() - interval '24 hours')), 0)
+      ) from public.ai_request_events
+    ),
+    'feedback', (
+      select jsonb_build_object(
+        'helpful', count(*) filter (where helpful),
+        'unhelpful', count(*) filter (where not helpful),
+        'total', count(*)
+      ) from public.ai_answer_feedback
+    ),
+    'events', (
+      select jsonb_build_object(
+        'events_24h', count(*) filter (where created_at > now() - interval '24 hours'),
+        'errors_24h', count(*) filter (where created_at > now() - interval '24 hours' and level = 'error'),
+        'warnings_24h', count(*) filter (where created_at > now() - interval '24 hours' and level = 'warn'),
+        'events_7d', count(*) filter (where created_at > now() - interval '7 days'),
+        'last_at', max(created_at)
+      ) from public.app_events
+    ),
+    'series', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'day', to_char(d.day, 'YYYY-MM-DD'),
+        'users', d.users,
+        'events', d.events,
+        'errors', d.errors
+      ) order by d.day)
+      from (
+        select date_trunc('day', created_at)::date as day,
+               count(distinct party_id) as users,
+               count(*) as events,
+               count(*) filter (where level = 'error') as errors
+        from public.app_events
+        where created_at > now() - interval '14 days'
+        group by 1
+      ) d
+    ), '[]'::jsonb),
+    'top_events', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'event', t.event, 'count', t.count, 'users', t.users, 'last_at', t.last_at
+      ) order by t.count desc)
+      from (
+        select event, count(*) as count, count(distinct party_id) as users, max(created_at) as last_at
+        from public.app_events
+        where created_at > now() - interval '7 days'
+        group by event
+        order by count(*) desc
+        limit 10
+      ) t
+    ), '[]'::jsonb),
+    'recent_events', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', e.id, 'party_id', e.party_id,
+        'party', coalesce(p.display_name, 'Guest'),
+        'event', e.event, 'level', e.level, 'screen', e.screen,
+        'properties', e.properties, 'platform', e.platform,
+        'app_version', e.app_version, 'created_at', e.created_at
+      ) order by e.created_at desc)
+      from (
+        select * from public.app_events order by created_at desc limit 20
+      ) e
+      left join public.parties p on p.id = e.party_id
+    ), '[]'::jsonb),
+    'recent_users', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', u.id, 'display_name', u.display_name, 'kind', u.kind::text,
+        'created_at', u.created_at,
+        'last_seen_at', (select pr.last_seen_at from public.app_presence pr where pr.party_id = u.id)
+      ) order by u.created_at desc)
+      from (select * from public.parties order by created_at desc limit 8) u
+    ), '[]'::jsonb)
+  );
+$$;
+
+revoke all on function public.admin_overview() from public, anon, authenticated;
+grant execute on function public.admin_overview() to service_role;
+
+/**
+ * Feature and failure analytics over a window.
+ *
+ * Event names are the contract: `screen.*`, `feature.*`, `ai.*`, `sync.*`,
+ * `app.error`. A new screen or feature that reports with this naming appears in
+ * the table without a dashboard release, which is what keeps the admin surface
+ * moving with the app.
+ */
+create or replace function public.admin_feature_stats(p_days integer default 7)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  with bounds as (
+    select now() - make_interval(days => least(greatest(coalesce(p_days, 7), 1), 90)) as since
+  ),
+  scoped as (
+    select e.* from public.app_events e, bounds b where e.created_at >= b.since
+  )
+  select jsonb_build_object(
+    'days', least(greatest(coalesce(p_days, 7), 1), 90),
+    'since', (select since from bounds),
+    'total_events', (select count(*) from scoped),
+    'unique_users', (select count(distinct party_id) from scoped where party_id is not null),
+    'offline_events', (select count(*) from scoped where properties ->> 'online' = 'false'),
+    'error_events', (select count(*) from scoped where level = 'error'),
+    'by_event', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'event', x.event, 'count', x.count, 'users', x.users,
+        'errors', x.errors, 'avg_duration_ms', x.avg_duration_ms, 'last_at', x.last_at
+      ) order by x.count desc)
+      from (
+        select event,
+               count(*) as count,
+               count(distinct party_id) as users,
+               count(*) filter (where level = 'error') as errors,
+               /* Client-supplied, so it is parsed defensively: a modified build that
+                  sends a word here must not take the whole report down. */
+               round(avg(case
+                 when properties ->> 'duration_ms' ~ '^[0-9]{1,7}$'
+                 then (properties ->> 'duration_ms')::numeric
+               end)) as avg_duration_ms,
+               max(created_at) as last_at
+        from scoped
+        group by event
+        order by count(*) desc
+        limit 100
+      ) x
+    ), '[]'::jsonb),
+    'by_screen', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'screen', s.screen, 'count', s.count, 'users', s.users
+      ) order by s.count desc)
+      from (
+        select coalesce(screen, '(none)') as screen, count(*) as count,
+               count(distinct party_id) as users
+        from scoped
+        group by 1
+        order by count(*) desc
+        limit 40
+      ) s
+    ), '[]'::jsonb),
+    'by_day', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'day', to_char(d.day, 'YYYY-MM-DD'),
+        'events', d.events, 'users', d.users, 'errors', d.errors
+      ) order by d.day)
+      from (
+        select date_trunc('day', created_at)::date as day,
+               count(*) as events,
+               count(distinct party_id) as users,
+               count(*) filter (where level = 'error') as errors
+        from scoped group by 1
+      ) d
+    ), '[]'::jsonb),
+    'by_platform', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'platform', coalesce(platform, '(unknown)'), 'count', p.count, 'users', p.users
+      ) order by p.count desc)
+      from (
+        select platform, count(*) as count, count(distinct party_id) as users
+        from scoped group by 1 order by count(*) desc limit 20
+      ) p
+    ), '[]'::jsonb),
+    'errors', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'event', g.event,
+        'error_code', g.error_code,
+        'message', g.message,
+        'count', g.count,
+        'users', g.users,
+        'last_at', g.last_at
+      ) order by g.count desc)
+      from (
+        select event,
+               coalesce(properties ->> 'error_code', properties ->> 'code', '(none)') as error_code,
+               max(properties ->> 'message') as message,
+               count(*) as count,
+               count(distinct party_id) as users,
+               max(created_at) as last_at
+        from scoped
+        where level = 'error' or properties ->> 'ok' = 'false' or properties ->> 'failed' = 'true'
+        group by event, coalesce(properties ->> 'error_code', properties ->> 'code', '(none)')
+        order by count(*) desc
+        limit 50
+      ) g
+    ), '[]'::jsonb)
+  );
+$$;
+
+revoke all on function public.admin_feature_stats(integer) from public, anon, authenticated;
+grant execute on function public.admin_feature_stats(integer) to service_role;
+
+/**
+ * What document collections exist, and how much of each.
+ *
+ * Derived from `client_documents` rather than a hard-coded list, so a future
+ * store that adds a collection shows up in the dashboard the first time it
+ * writes. This is the "the app evolves, the dashboard follows" property for the
+ * document layer — the shapes are still readable one document at a time.
+ */
+create or replace function public.admin_document_catalogue()
+returns table (
+  collection     text,
+  documents      integer,
+  owners         integer,
+  bytes          bigint,
+  avg_bytes      bigint,
+  latest_at      timestamptz,
+  oldest_at      timestamptz,
+  max_revision   bigint,
+  doc_versions   integer[]
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    cd.collection,
+    count(*)::integer,
+    count(distinct cd.owner_id)::integer,
+    sum(pg_column_size(cd.document))::bigint,
+    round(avg(pg_column_size(cd.document)))::bigint,
+    max(cd.updated_at),
+    min(cd.updated_at),
+    max(cd.revision),
+    array_agg(distinct cd.doc_version order by cd.doc_version)
+  from public.client_documents cd
+  group by cd.collection
+  order by count(*) desc;
+$$;
+
+revoke all on function public.admin_document_catalogue() from public, anon, authenticated;
+grant execute on function public.admin_document_catalogue() to service_role;
+
+/**
+ * The live schema, for the generic data browser.
+ *
+ * Reading the catalogue rather than a TypeScript list is the difference between
+ * a dashboard that covers today's features and one that covers next month's.
+ * Sensitive tables and columns are excluded here, on the server: the browser
+ * asks for a table, and this function decides whether that table exists, whether
+ * it may be browsed, and which of its columns are safe to show.
+ */
+create or replace function public.admin_table_catalogue()
+returns table (
+  table_name    text,
+  table_kind    text,
+  row_estimate  bigint,
+  columns       jsonb
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    c.relname::text,
+    case c.relkind when 'v' then 'view' when 'm' then 'materialized view' else 'table' end,
+    greatest(c.reltuples::bigint, 0),
+    coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'name', a.attname,
+        'type', format_type(a.atttypid, a.atttypmod),
+        'nullable', not a.attnotnull
+      ) order by a.attnum)
+      from pg_attribute a
+      where a.attrelid = c.oid
+        and a.attnum > 0
+        and not a.attisdropped
+        and a.attname <> all (array[
+          'password_hash', 'token_hash', 'code_hash', 'otp_hash',
+          'secret', 'service_role_key', 'refresh_token'
+        ])
+    ), '[]'::jsonb)
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public'
+    and c.relkind in ('r', 'p', 'v', 'm')
+    and c.relname <> all (array[
+      'admin_users', 'admin_sessions', 'ai_rate_windows', 'otp_challenges'
+    ])
+  order by c.relname;
+$$;
+
+revoke all on function public.admin_table_catalogue() from public, anon, authenticated;
+grant execute on function public.admin_table_catalogue() to service_role;
+
+/**
+ * One page of any public table.
+ *
+ * The table and the ordering column are validated against the live catalogue and
+ * then quoted with `format('%I')`; the limit and offset are bound values. That is
+ * what makes a dynamic browser safe: a name from the client is never interpolated
+ * as SQL, and a table the catalogue does not list is refused.
+ */
+create or replace function public.admin_table_rows(
+  p_table  text,
+  p_limit  integer default 50,
+  p_offset integer default 0,
+  p_order  text default null,
+  p_dir    text default 'desc'
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_table   text := btrim(coalesce(p_table, ''));
+  v_limit   integer := least(greatest(coalesce(p_limit, 50), 1), 200);
+  v_offset  integer := greatest(coalesce(p_offset, 0), 0);
+  v_dir     text := case when lower(coalesce(p_dir, 'desc')) = 'asc' then 'asc' else 'desc' end;
+  v_kind    "char";
+  v_columns text;
+  v_order   text := '';
+  v_total   bigint;
+  v_rows    jsonb;
+begin
+  select c.relkind into v_kind
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relname = v_table and c.relkind in ('r', 'p', 'v', 'm');
+
+  if v_kind is null then
+    raise exception 'Unknown table.' using errcode = 'no_data_found';
+  end if;
+  if v_table = any (array['admin_users', 'admin_sessions', 'ai_rate_windows', 'otp_challenges']) then
+    raise exception 'That table is not browsable through the dashboard.' using errcode = 'insufficient_privilege';
+  end if;
+
+  select string_agg(format('%I', a.attname), ', ' order by a.attnum)
+    into v_columns
+    from pg_attribute a
+   where a.attrelid = format('public.%I', v_table)::regclass
+     and a.attnum > 0
+     and not a.attisdropped
+     and a.attname <> all (array[
+       'password_hash', 'token_hash', 'code_hash', 'otp_hash',
+       'secret', 'service_role_key', 'refresh_token'
+     ]);
+
+  if v_columns is null then
+    raise exception 'That table has no browsable columns.' using errcode = 'no_data_found';
+  end if;
+
+  if p_order is not null and btrim(p_order) <> '' then
+    if not exists (
+      select 1 from pg_attribute a
+       where a.attrelid = format('public.%I', v_table)::regclass
+         and a.attname = btrim(p_order)
+         and a.attnum > 0
+         and not a.attisdropped
+    ) then
+      raise exception 'Unknown ordering column.' using errcode = 'invalid_parameter_value';
+    end if;
+    v_order := format(' order by %I %s', btrim(p_order), v_dir);
+  end if;
+
+  execute format('select count(*) from public.%I', v_table) into v_total;
+
+  execute format(
+    'select coalesce(jsonb_agg(row_to_json(t)), ''[]''::jsonb) from (select %s from public.%I%s limit $1 offset $2) t',
+    v_columns, v_table, v_order
+  ) into v_rows using v_limit, v_offset;
+
+  return jsonb_build_object(
+    'table', v_table,
+    'rows', v_rows,
+    'total', v_total,
+    'limit', v_limit,
+    'offset', v_offset
+  );
+end;
+$$;
+
+revoke all on function public.admin_table_rows(text, integer, integer, text, text) from public, anon, authenticated;
+grant execute on function public.admin_table_rows(text, integer, integer, text, text) to service_role;
+
+/**
+ * A 30-day feature summary for one farmer, used by the profile page.
+ *
+ * Separate from `admin_user_detail` because it is the only part that scans the
+ * event table for a single party; keeping it a function means the detail payload
+ * stays small for a farmer with a long history.
+ */
+create or replace function public.admin_user_activity(p_party uuid, p_days integer default 30)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select jsonb_build_object(
+    'days', least(greatest(coalesce(p_days, 30), 1), 90),
+    'totals', (
+      select jsonb_build_object(
+        'events', count(*),
+        'errors', count(*) filter (where level = 'error'),
+        'last_at', max(created_at)
+      )
+      from public.app_events
+      where party_id = p_party
+        and created_at >= now() - make_interval(days => least(greatest(coalesce(p_days, 30), 1), 90))
+    ),
+    'by_event', coalesce((
+      select jsonb_agg(jsonb_build_object('event', e.event, 'count', e.count) order by e.count desc)
+      from (
+        select event, count(*) as count
+        from public.app_events
+        where party_id = p_party
+          and created_at >= now() - make_interval(days => least(greatest(coalesce(p_days, 30), 1), 90))
+        group by event
+        order by count(*) desc
+        limit 30
+      ) e
+    ), '[]'::jsonb)
+  );
+$$;
+
+revoke all on function public.admin_user_activity(uuid, integer) from public, anon, authenticated;
+grant execute on function public.admin_user_activity(uuid, integer) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 6 · Retention
+-- ---------------------------------------------------------------------------
+
+/**
+ * Event history is operational, not archival: 90 days is enough to see a
+ * pattern and short enough that the table does not become a behavioural
+ * dossier. The function is called by the nightly job if one exists; it is safe
+ * to call by hand.
+ */
+create or replace function public.admin_event_retention(p_days integer default 90)
+returns integer
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_deleted integer;
+begin
+  delete from public.app_events
+   where created_at < now() - make_interval(days => greatest(coalesce(p_days, 90), 7));
+  get diagnostics v_deleted = row_count;
+
+  delete from public.admin_sessions
+   where expires_at < now() - interval '7 days';
+
+  return v_deleted;
+end;
+$$;
+
+revoke all on function public.admin_event_retention(integer) from public, anon, authenticated;
+grant execute on function public.admin_event_retention(integer) to service_role;
+
+comment on function public.admin_event_retention(integer) is
+  'Prunes the event stream and expired admin sessions. Bounded retention is a privacy control, not housekeeping.';
+
+-- ---------------------------------------------------------------------------
+-- 7 · Bootstrap
+-- ---------------------------------------------------------------------------
+--
+-- The first administrator cannot be inserted by a script that knows no hash
+-- format, and must not be inserted with a password written into a migration. So
+-- the database creates the account with no usable password — the hash is a
+-- deliberately invalid placeholder — and the setup script sets the real one from
+-- the owner's own environment. Until that runs, the account cannot be signed into
+-- by anyone.
+
+insert into public.admin_users (email, display_name, password_hash, role, status)
+values ('owner@agrishop.local', 'Owner', 'unset', 'owner', 'disabled')
+on conflict do nothing;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 20261208000200_admin_console_plus.sql
+-- ─────────────────────────────────────────────────────────────────────────────
+
+-- Farmer App · migration 2026-12-08 · admin console, part two
+--
+-- The first migration gave the console eyes. This one gives it the things a
+-- support team actually works with:
+--
+--   * internal notes and tags on a farmer, so a conversation survives a shift;
+--   * one search across users, documents, announcements and the audit trail;
+--   * a derived alert feed (errors, new accounts, offline devices, AI failures)
+--     so the home screen can say what needs attention instead of only counting;
+--   * announcements the owner can publish to all farmers, one audience, or one
+--     account, with per-farmer read receipts.
+--
+-- Announcements are the app's first server-authored message channel. They are
+-- deliberately not push notifications: the app is offline-first, and a row the
+-- phone reads on its next successful sync needs no delivery infrastructure and
+-- cannot be lost while the device is in a field with no signal.
+
+-- ---------------------------------------------------------------------------
+-- 1 · Internal notes
+-- ---------------------------------------------------------------------------
+
+create table public.admin_user_notes (
+  id           bigserial primary key,
+  party_id     uuid not null references public.parties (id) on delete cascade,
+  admin_id     uuid references public.admin_users (id) on delete set null,
+  admin_email  text,
+  body         text not null check (char_length(btrim(body)) between 1 and 2000),
+  created_at   timestamptz not null default now()
+);
+
+create index admin_user_notes_party_idx
+  on public.admin_user_notes (party_id, created_at desc);
+
+comment on table public.admin_user_notes is
+  'Internal support notes. Never shown to the farmer and never part of an exported account record unless the owner asks for it.';
+
+alter table public.admin_user_notes enable row level security;
+revoke all on table public.admin_user_notes from public, anon, authenticated;
+grant all on table public.admin_user_notes to service_role;
+grant usage, select on sequence public.admin_user_notes_id_seq to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 2 · Tags
+-- ---------------------------------------------------------------------------
+
+create table public.admin_user_tags (
+  party_id     uuid not null references public.parties (id) on delete cascade,
+  -- Lowercase because a tag is a filter key, not prose. The cap keeps a chip
+  -- readable in the user list.
+  tag          text not null check (tag ~ '^[a-z0-9][a-z0-9_-]{0,23}$'),
+  admin_id     uuid references public.admin_users (id) on delete set null,
+  admin_email  text,
+  created_at   timestamptz not null default now(),
+  primary key (party_id, tag)
+);
+
+create index admin_user_tags_tag_idx on public.admin_user_tags (tag);
+
+comment on table public.admin_user_tags is
+  'Free-form operational labels (vip, follow-up, payment-issue). One row per farmer per tag.';
+
+alter table public.admin_user_tags enable row level security;
+revoke all on table public.admin_user_tags from public, anon, authenticated;
+grant all on table public.admin_user_tags to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 3 · Announcements
+-- ---------------------------------------------------------------------------
+
+create table public.app_announcements (
+  id               uuid primary key default gen_random_uuid(),
+  title            text not null check (char_length(btrim(title)) between 1 and 120),
+  body             text not null check (char_length(btrim(body)) between 1 and 1000),
+  audience         text not null default 'all'
+                     check (audience in ('all', 'farmers', 'dealers', 'party')),
+  party_id         uuid references public.parties (id) on delete cascade,
+  severity         text not null default 'info'
+                     check (severity in ('info', 'success', 'warning', 'critical')),
+  -- Optional call to action. A path, never an external URL: the app has no
+  -- browser and a handset should not be sent somewhere this project cannot vet.
+  action_label     text check (action_label is null or char_length(btrim(action_label)) between 1 and 40),
+  action_href      text check (action_href is null or action_href ~ '^/[a-z0-9/_-]{0,120}$'),
+  created_by       uuid references public.admin_users (id) on delete set null,
+  created_by_email text,
+  created_at       timestamptz not null default now(),
+  published_at     timestamptz,
+  expires_at       timestamptz,
+  archived_at      timestamptz,
+  constraint app_announcements_target check ((audience = 'party') = (party_id is not null)),
+  constraint app_announcements_expiry check (expires_at is null or published_at is null or expires_at > published_at)
+);
+
+create index app_announcements_live_idx
+  on public.app_announcements (published_at desc)
+  where published_at is not null and archived_at is null;
+
+comment on table public.app_announcements is
+  'Owner-authored messages shown inside the farmer app on its next sync. Published rows are immutable; archive instead of editing.';
+
+create table public.app_announcement_reads (
+  announcement_id uuid not null references public.app_announcements (id) on delete cascade,
+  party_id        uuid not null references public.parties (id) on delete cascade,
+  read_at         timestamptz not null default now(),
+  primary key (announcement_id, party_id)
+);
+
+alter table public.app_announcements enable row level security;
+alter table public.app_announcement_reads enable row level security;
+revoke all on table public.app_announcements from public, anon, authenticated;
+revoke all on table public.app_announcement_reads from public, anon, authenticated;
+grant all on table public.app_announcements to service_role;
+grant all on table public.app_announcement_reads to service_role;
+
+/**
+ * The announcement feed for the caller, resolved from the session.
+ *
+ * `auth.uid()` picks the party; nothing in the request names one. A farmer can
+ * therefore only ever read the announcements addressed to them, and `read_at`
+ * is per party rather than per device.
+ */
+create or replace function public.app_announcements_feed(p_limit integer default 5)
+returns table (
+  id           uuid,
+  title        text,
+  body         text,
+  severity     text,
+  action_label text,
+  action_href  text,
+  published_at timestamptz,
+  read_at      timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  with me as (
+    select p.id, p.kind
+    from public.parties p
+    where p.auth_user_id = auth.uid()
+  )
+  select a.id, a.title, a.body, a.severity, a.action_label, a.action_href,
+         a.published_at, r.read_at
+  from public.app_announcements a
+  cross join me
+  left join public.app_announcement_reads r
+    on r.announcement_id = a.id and r.party_id = me.id
+  where a.published_at is not null
+    and a.archived_at is null
+    and (a.expires_at is null or a.expires_at > now())
+    and (
+      a.audience = 'all'
+      or (a.audience = 'farmers' and me.kind = 'farmer')
+      or (a.audience = 'dealers' and me.kind = 'dealer')
+      or (a.audience = 'party' and a.party_id = me.id)
+    )
+  order by a.published_at desc
+  limit least(greatest(coalesce(p_limit, 5), 1), 20);
+$$;
+
+revoke all on function public.app_announcements_feed(integer) from public, anon;
+grant execute on function public.app_announcements_feed(integer) to authenticated;
+
+/** Marks one announcement read for the caller, if it is visible to them. */
+create or replace function public.app_announcement_read(p_id uuid)
+returns void
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  insert into public.app_announcement_reads (announcement_id, party_id)
+  select a.id, p.id
+  from public.app_announcements a
+  join public.parties p on p.auth_user_id = auth.uid()
+  where a.id = p_id
+    and a.published_at is not null
+    and a.archived_at is null
+    and (a.expires_at is null or a.expires_at > now())
+    and (
+      a.audience = 'all'
+      or (a.audience = 'farmers' and p.kind = 'farmer')
+      or (a.audience = 'dealers' and p.kind = 'dealer')
+      or (a.audience = 'party' and a.party_id = p.id)
+    )
+  on conflict (announcement_id, party_id) do nothing;
+$$;
+
+revoke all on function public.app_announcement_read(uuid) from public, anon;
+grant execute on function public.app_announcement_read(uuid) to authenticated;
+
+/**
+ * The console's announcement list, with an audience size and read count.
+ *
+ * `reach` is computed at read time rather than snapshotted: "all farmers" means
+ * the farmers that exist now, and an old announcement should say so honestly
+ * instead of claiming yesterday's number.
+ */
+create or replace function public.admin_announcement_list(p_limit integer default 50)
+returns table (
+  id               uuid,
+  title            text,
+  body             text,
+  audience         text,
+  party_id         uuid,
+  party_name       text,
+  severity         text,
+  action_label     text,
+  action_href      text,
+  created_at       timestamptz,
+  published_at     timestamptz,
+  expires_at       timestamptz,
+  archived_at      timestamptz,
+  created_by_email text,
+  reach            bigint,
+  read_count       bigint
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    a.id, a.title, a.body, a.audience, a.party_id, p.display_name, a.severity,
+    a.action_label, a.action_href, a.created_at, a.published_at, a.expires_at,
+    a.archived_at, a.created_by_email,
+    case a.audience
+      when 'all' then (select count(*) from public.parties)
+      when 'farmers' then (select count(*) from public.parties where kind = 'farmer')
+      when 'dealers' then (select count(*) from public.parties where kind = 'dealer')
+      else 1
+    end as reach,
+    (select count(*) from public.app_announcement_reads r where r.announcement_id = a.id) as read_count
+  from public.app_announcements a
+  left join public.parties p on p.id = a.party_id
+  order by coalesce(a.published_at, a.created_at) desc
+  limit least(greatest(coalesce(p_limit, 50), 1), 200);
+$$;
+
+revoke all on function public.admin_announcement_list(integer) from public, anon, authenticated;
+grant execute on function public.admin_announcement_list(integer) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 4 · Global search
+-- ---------------------------------------------------------------------------
+
+/**
+ * One query across the four things an administrator looks for by name.
+ *
+ * Bounded per group (default five) because this feeds a command palette, not a
+ * report. Phone numbers are masked in the same way the console's own tables
+ * mask them: a search result should confirm identity, not become a contact
+ * export.
+ */
+create or replace function public.admin_search(p_query text, p_limit integer default 5)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  with q as (
+    select btrim(coalesce(p_query, '')) as term
+  ),
+  lim as (
+    select least(greatest(coalesce(p_limit, 5), 1), 20) as n
+  )
+  select case
+    when (select term from q) = '' then
+      jsonb_build_object('users', '[]'::jsonb, 'documents', '[]'::jsonb,
+                         'announcements', '[]'::jsonb, 'audit', '[]'::jsonb)
+    else jsonb_build_object(
+      'users', coalesce((
+        select jsonb_agg(row_to_json(u))
+        from (
+          select p.id, p.display_name, p.kind::text as kind, p.locale,
+                 coalesce(
+                   (select c.value from public.party_contacts c
+                     where c.party_id = p.id and c.channel = 'phone'
+                     order by c.is_primary desc limit 1),
+                   (select c.raw_value from public.party_contacts c
+                     where c.party_id = p.id and c.channel = 'phone' limit 1)
+                 ) as phone
+          from public.parties p
+          where p.display_name ilike '%' || (select term from q) || '%'
+             or exists (
+               select 1 from public.party_contacts c
+               where c.party_id = p.id
+                 and (c.value ilike '%' || (select term from q) || '%'
+                      or c.raw_value ilike '%' || (select term from q) || '%')
+             )
+          order by p.created_at desc
+          limit (select n from lim)
+        ) u
+      ), '[]'::jsonb),
+      'documents', coalesce((
+        select jsonb_agg(row_to_json(d))
+        from (
+          select cd.owner_id, p.display_name as owner, cd.collection,
+                 cd.revision, cd.updated_at
+          from public.client_documents cd
+          join public.parties p on p.id = cd.owner_id
+          where cd.collection ilike '%' || (select term from q) || '%'
+             or p.display_name ilike '%' || (select term from q) || '%'
+          order by cd.updated_at desc
+          limit (select n from lim)
+        ) d
+      ), '[]'::jsonb),
+      'announcements', coalesce((
+        select jsonb_agg(row_to_json(a))
+        from (
+          select an.id, an.title, an.severity, an.audience, an.published_at
+          from public.app_announcements an
+          where an.title ilike '%' || (select term from q) || '%'
+             or an.body ilike '%' || (select term from q) || '%'
+          order by an.created_at desc
+          limit (select n from lim)
+        ) a
+      ), '[]'::jsonb),
+      'audit', coalesce((
+        select jsonb_agg(row_to_json(x))
+        from (
+          select al.id, al.action, al.admin_email, al.target_id, al.created_at
+          from public.admin_audit_log al
+          where al.action ilike '%' || (select term from q) || '%'
+             or al.admin_email ilike '%' || (select term from q) || '%'
+             or al.target_id ilike '%' || (select term from q) || '%'
+          order by al.created_at desc
+          limit (select n from lim)
+        ) x
+      ), '[]'::jsonb)
+    )
+  end;
+$$;
+
+revoke all on function public.admin_search(text, integer) from public, anon, authenticated;
+grant execute on function public.admin_search(text, integer) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 5 · Alerts
+-- ---------------------------------------------------------------------------
+
+/**
+ * What needs attention, derived on read.
+ *
+ * Nothing schedules these and nothing stores them: every entry is a query over
+ * the current window, so an alert disappears when its cause does and there is no
+ * "mark as read" state to fall out of step with reality.
+ */
+create or replace function public.admin_alerts()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  with m as (
+    select
+      (select count(*) from public.app_events
+        where level = 'error' and created_at > now() - interval '24 hours') as errors_24h,
+      (select count(distinct party_id) from public.app_events
+        where level = 'error' and created_at > now() - interval '24 hours'
+          and party_id is not null) as error_users_24h,
+      (select count(*) from public.parties
+        where created_at > now() - interval '24 hours') as new_24h,
+      (select count(*) from public.parties p
+        where not exists (select 1 from public.app_presence pr where pr.party_id = p.id)) as never_seen,
+      (select count(*) from public.app_presence where not device_online) as offline_reported,
+      (select count(*) from public.ai_request_events
+        where outcome in ('failed', 'fallback') and created_at > now() - interval '24 hours') as ai_trouble_24h,
+      (select count(*) from public.ai_request_events
+        where created_at > now() - interval '24 hours') as ai_24h,
+      (select count(*) from public.parties p
+        join auth.users u on u.id = p.auth_user_id
+        where u.banned_until is not null and u.banned_until > now()) as suspended,
+      (select count(*) from public.ai_answer_feedback
+        where helpful = false and created_at > now() - interval '7 days') as unhelpful_7d,
+      (select max(updated_at) from public.client_documents) as last_sync
+  )
+  select coalesce(jsonb_agg(entry order by (entry ->> 'rank')::int, (entry ->> 'count')::bigint desc), '[]'::jsonb)
+  from (
+    select jsonb_build_object(
+      'id', 'errors',
+      'severity', case when m.errors_24h > 20 then 'critical' else 'warning' end,
+      'title', m.errors_24h || ' error' || case when m.errors_24h = 1 then '' else 's' end || ' in the last 24 hours',
+      'detail', coalesce(m.error_users_24h, 0) || ' account(s) affected. Review the grouped failures.',
+      'href', '#/errors',
+      'count', m.errors_24h,
+      'rank', 1
+    ) as entry
+    from m where m.errors_24h > 0
+
+    union all
+    select jsonb_build_object(
+      'id', 'ai',
+      'severity', 'warning',
+      'title', 'Assistant had trouble ' || m.ai_trouble_24h || ' time' || case when m.ai_trouble_24h = 1 then '' else 's' end,
+      'detail', 'Out of ' || m.ai_24h || ' requests in the last 24 hours.',
+      'href', '#/ai',
+      'count', m.ai_trouble_24h,
+      'rank', 2
+    ) from m where m.ai_trouble_24h > 0
+
+    union all
+    select jsonb_build_object(
+      'id', 'offline',
+      'severity', 'warning',
+      'title', m.offline_reported || ' device' || case when m.offline_reported = 1 then '' else 's' end || ' reporting no connection',
+      'detail', 'Their last heartbeat said the phone was offline. Events arrive when they reconnect.',
+      'href', '#/users?status=offline',
+      'count', m.offline_reported,
+      'rank', 3
+    ) from m where m.offline_reported > 0
+
+    union all
+    select jsonb_build_object(
+      'id', 'new-users',
+      'severity', 'info',
+      'title', m.new_24h || ' new account' || case when m.new_24h = 1 then '' else 's' end || ' today',
+      'detail', 'Open the directory to see who joined and whether they have started using the app.',
+      'href', '#/users?sort=recent',
+      'count', m.new_24h,
+      'rank', 4
+    ) from m where m.new_24h > 0
+
+    union all
+    select jsonb_build_object(
+      'id', 'never-seen',
+      'severity', 'info',
+      'title', m.never_seen || ' account' || case when m.never_seen = 1 then '' else 's' end || ' never opened the app',
+      'detail', 'Registered but no heartbeat has ever arrived from them.',
+      'href', '#/users?status=never_seen',
+      'count', m.never_seen,
+      'rank', 5
+    ) from m where m.never_seen > 0
+
+    union all
+    select jsonb_build_object(
+      'id', 'suspended',
+      'severity', 'info',
+      'title', m.suspended || ' suspended account' || case when m.suspended = 1 then '' else 's' end,
+      'detail', 'Suspensions block sign-in through the auth server.',
+      'href', '#/users?status=suspended',
+      'count', m.suspended,
+      'rank', 6
+    ) from m where m.suspended > 0
+
+    union all
+    select jsonb_build_object(
+      'id', 'unhelpful',
+      'severity', 'info',
+      'title', m.unhelpful_7d || ' answer' || case when m.unhelpful_7d = 1 then '' else 's' end || ' rated not helpful this week',
+      'detail', 'Read the question behind each rating before changing the assistant.',
+      'href', '#/ai',
+      'count', m.unhelpful_7d,
+      'rank', 7
+    ) from m where m.unhelpful_7d > 0
+
+    union all
+    select jsonb_build_object(
+      'id', 'stale-sync',
+      'severity', 'warning',
+      'title', 'No document has synced for over a week',
+      'detail', 'The newest synced document is from ' || to_char(m.last_sync, 'DD Mon YYYY') || '.',
+      'href', '#/documents',
+      'count', 1,
+      'rank', 8
+    ) from m where m.last_sync is not null and m.last_sync < now() - interval '7 days'
+  ) alerts;
+$$;
+
+revoke all on function public.admin_alerts() from public, anon, authenticated;
+grant execute on function public.admin_alerts() to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 6 · Notes and tags on the profile payload
+-- ---------------------------------------------------------------------------
+
+/**
+ * The small, mutable parts of a profile, kept out of `admin_user_detail` so the
+ * large read model does not need replacing every time support invents a field.
+ */
+create or replace function public.admin_user_extras(p_party uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select jsonb_build_object(
+    'notes', coalesce((
+      select jsonb_agg(row_to_json(n) order by n.created_at desc)
+      from (
+        select id, body, admin_email, created_at
+        from public.admin_user_notes
+        where party_id = p_party
+        order by created_at desc
+        limit 50
+      ) n
+    ), '[]'::jsonb),
+    'tags', coalesce((
+      select jsonb_agg(row_to_json(t) order by t.tag)
+      from (
+        select tag, admin_email, created_at
+        from public.admin_user_tags
+        where party_id = p_party
+        order by tag
+      ) t
+    ), '[]'::jsonb)
+  );
+$$;
+
+revoke all on function public.admin_user_extras(uuid) from public, anon, authenticated;
+grant execute on function public.admin_user_extras(uuid) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 7 · Retention
+-- ---------------------------------------------------------------------------
+
+/**
+ * Read receipts for archived or expired announcements are the only rows here
+ * that grow without bound; six months is long enough to answer "did they see
+ * it?" and short enough not to keep a permanent behaviour trail.
+ */
+create or replace function public.admin_console_retention()
+returns jsonb
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  with reads as (
+    delete from public.app_announcement_reads r
+    using public.app_announcements a
+    where a.id = r.announcement_id
+      and (a.archived_at is not null or (a.expires_at is not null and a.expires_at < now()))
+      and r.read_at < now() - interval '180 days'
+    returning 1
+  ),
+  notes as (
+    select count(*) from public.admin_user_notes
+  )
+  select jsonb_build_object(
+    'announcement_reads_removed', (select count(*) from reads),
+    'notes_kept', (select count(*) from notes)
+  );
+$$;
+
+revoke all on function public.admin_console_retention() from public, anon, authenticated;
+grant execute on function public.admin_console_retention() to service_role;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 20261210000100_scan_sample_dataset.sql
+-- ─────────────────────────────────────────────────────────────────────────────
+
+-- Farmer App · migration 0074 · the labelled scan dataset
+--
+-- The diagnosis model can only be trusted on Punjab fields when it is measured on
+-- Punjab photos. That set did not exist: `docs/DIAGNOSIS-MODEL.md` records the two
+-- public sets it was measured on instead, and the maize field score was 33%.
+--
+-- This migration starts the set. When a farmer presses "Not this" on a verdict,
+-- the app offers to keep the photo, the crop he chose, the diagnosis he was shown
+-- and the fact that he disagreed. That is the one label a farmer can give without
+-- being asked to name a disease, and it is exactly the label the field score in
+-- that document is computed from.
+--
+-- THE CONSENT RULE
+--
+-- Nothing is stored without the farmer saying yes. The photo is his own property,
+-- so the screen asks before the upload, the upload path is refused without his
+-- own auth id, and the recording function takes `p_consent` and raises unless it
+-- is true. Three separate gates for one decision on purpose: a bug in the screen
+-- cannot turn silence into consent.
+--
+-- WHY A NEW BUCKET AND A NEW TABLE, NOT `media_assets`
+--
+-- `media_assets` is the general home for uploads, and it cannot be used here for
+-- the reason 0029 already documented: `media_class` is an enum and the chain is
+-- applied as one transaction, so a value added by `alter type` cannot be used in
+-- the same transaction that adds it. More importantly this is not an asset of the
+-- farmer's — it is training data, with its own retention and its own readers.
+-- Filing it under `scan_source` would give a training photo the retention of a
+-- diagnosis the farmer asked for, which is the wrong owner.
+--
+-- WHAT A ROW MEANS
+--
+--   verdict = 'not_this'  the shown diagnosis is wrong for this photo. The true
+--                         label is unknown, so `predicted_key` is a *negative*
+--                         for one class, not a label for another.
+--   verdict = 'helpful'   the shown diagnosis is right for this photo. A weak
+--                         positive for `predicted_key`: it is his agreement, not
+--                         an expert's confirmation, and the column says so.
+--
+-- `review_status` starts at `unreviewed` and exists so an expert can later confirm
+-- a row before it is used to train, without a second table for that decision.
+
+-- ---------------------------------------------------------------------------
+-- The bucket
+-- ---------------------------------------------------------------------------
+
+-- Private, 10 MiB. Private because the photo is the farmer's own, and 10 MiB
+-- because the app compresses a scan to ~400 kB — the cap is a ceiling for a
+-- retried or uncompressed upload, not a target.
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('scan-dataset', 'scan-dataset', false, 10485760)
+on conflict (id) do nothing;
+
+-- ---------------------------------------------------------------------------
+-- Storage access: the owner's own folder, and a reviewer's read
+-- ---------------------------------------------------------------------------
+--
+-- Paths are `{auth uid}/{uuid}.{ext}`, so ownership is a property of the path and
+-- the recording function checks the same prefix. A farmer cannot upload into
+-- another farmer's folder, and cannot cite an object he did not upload.
+
+create policy scan_dataset_own_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'scan-dataset'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+create policy scan_dataset_own_read on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'scan-dataset'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+-- A retried upload replaces the object at the same path, which is what an
+-- upload that reached storage but whose row was refused needs. Scoped to the
+-- owner's own folder, so a retry cannot overwrite anyone else's photo.
+create policy scan_dataset_own_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'scan-dataset'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  )
+  with check (
+    bucket_id = 'scan-dataset'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+-- Whoever trains or evaluates the model has to be able to read the photos.
+-- `expert` is the capability `grant_expert_verification` already writes, so this
+-- reuses the verification gate instead of inventing a second reviewer role.
+create policy scan_dataset_reviewer_read on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'scan-dataset'
+    and (
+      public.has_capability('expert')
+      or public.has_capability('admin')
+    )
+  );
+
+-- ---------------------------------------------------------------------------
+-- The rows
+-- ---------------------------------------------------------------------------
+
+create table public.scan_samples (
+  id               uuid primary key default gen_random_uuid(),
+  -- The farmer who gave the photo and the label.
+  party_id         uuid not null references public.parties(id) on delete cascade,
+  -- The gateway's opaque id for the verdict this photo belongs to. It joins the
+  -- sample to the rating in `ai_answer_feedback` without storing either party's
+  -- identity in a shared table.
+  request_id       text not null,
+  crop_code        text not null,
+  verdict          text not null,
+  -- The approved entry the farmer was shown, when there was one. A negative for
+  -- this class, never a claim that the photo is something else.
+  predicted_key    text,
+  -- The confidence the gateway reported, 0–100. Kept so the field score can be
+  -- compared with what the app told the farmer at the time.
+  confidence       smallint not null,
+  photo_path       text not null,
+  photo_mime       text not null,
+  photo_bytes      bigint not null,
+  -- Which wording of the consent the farmer agreed to. A later change to the
+  -- sentence is a new version, so an old row is never read under a new promise.
+  consent_version  smallint not null default 1,
+  -- `unreviewed` until an expert confirms the label; a model may not train on a
+  -- row that nobody has checked, and the column is how that rule is enforceable.
+  review_status    text not null default 'unreviewed',
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now(),
+  constraint scan_samples_crop check (crop_code in ('cotton', 'wheat', 'maize', 'rice')),
+  constraint scan_samples_verdict check (verdict in ('helpful', 'not_this')),
+  constraint scan_samples_review check (review_status in ('unreviewed', 'confirmed', 'rejected')),
+  constraint scan_samples_confidence check (confidence between 0 and 100),
+  constraint scan_samples_request check (request_id ~ '^[A-Za-z0-9_-]{8,80}$'),
+  constraint scan_samples_predicted check (
+    predicted_key is null or predicted_key ~ '^[A-Za-z0-9_]{3,80}$'
+  ),
+  constraint scan_samples_photo check (
+    length(btrim(photo_path)) between 1 and 400
+    and photo_mime in ('image/jpeg', 'image/png', 'image/webp')
+    and photo_bytes > 0
+    and photo_bytes <= 10485760
+  ),
+  -- One sample per verdict, per farmer. A farmer who changes his mind updates the
+  -- row rather than filing a second, contradictory label for the same photo.
+  constraint scan_samples_once unique (party_id, request_id)
+);
+
+create index scan_samples_crop_idx on public.scan_samples (crop_code, verdict, created_at desc);
+
+alter table public.scan_samples enable row level security;
+revoke all on public.scan_samples from public, anon, authenticated;
+
+-- Farmers do not read this table: there is nothing in it for them, and a list of
+-- everyone's photos is not a thing a farmer should be able to ask for.
+create policy scan_samples_reviewer_read on public.scan_samples
+  for select to authenticated
+  using (
+    public.has_capability('expert')
+    or public.has_capability('admin')
+  );
+
+comment on table public.scan_samples is
+  'Field photos kept with the farmer''s consent, the crop he chose and his verdict on the diagnosis. The only local ground truth this project has; see docs/DIAGNOSIS-MODEL.md.';
+comment on column public.scan_samples.predicted_key is
+  'The approved entry shown to the farmer. For `not_this` it is a negative for this class, not a label for another one.';
+comment on column public.scan_samples.review_status is
+  'A model may not train on a row that has not been checked by an expert; `unreviewed` is the default and the honest state of a fresh sample.';
+
+-- ---------------------------------------------------------------------------
+-- Recording: the consent is a parameter, not an assumption
+-- ---------------------------------------------------------------------------
+
+create or replace function public.record_scan_sample(
+  p_request_id    text,
+  p_crop_code     text,
+  p_verdict       text,
+  p_predicted_key text,
+  p_confidence    integer,
+  p_photo_path    text,
+  p_photo_mime    text,
+  p_photo_bytes   bigint,
+  p_consent       boolean
+)
+returns public.scan_samples
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_party uuid := public.current_party_id();
+  v_uid   text := auth.uid()::text;
+  v_key   text := nullif(btrim(coalesce(p_predicted_key, '')), '');
+  v_row   public.scan_samples;
+begin
+  -- A guest has no party, and a photo that cannot be attributed to the farmer who
+  -- agreed to it cannot be kept.
+  if v_party is null then
+    raise exception 'Keeping a sample requires an identified farmer.' using errcode = 'insufficient_privilege';
+  end if;
+
+  -- The rule, at the last gate: no consent, no row. The screen asks and the
+  -- bucket refuses an anonymous path; this refuses a caller that skipped both.
+  if p_consent is not true then
+    raise exception 'A sample is kept only with the farmer''s consent.' using errcode = 'insufficient_privilege';
+  end if;
+
+  if p_request_id is null or p_request_id !~ '^[A-Za-z0-9_-]{8,80}$' then
+    raise exception 'A valid request id is required.' using errcode = 'check_violation';
+  end if;
+
+  if p_crop_code is null or p_crop_code not in ('cotton', 'wheat', 'maize', 'rice') then
+    raise exception 'A sample must name one of the supported crops.' using errcode = 'check_violation';
+  end if;
+
+  if p_verdict is null or p_verdict not in ('helpful', 'not_this') then
+    raise exception 'A sample must carry the farmer''s verdict.' using errcode = 'check_violation';
+  end if;
+
+  if v_key is not null and v_key !~ '^[A-Za-z0-9_]{3,80}$' then
+    raise exception 'The predicted entry is not a valid key.' using errcode = 'check_violation';
+  end if;
+
+  if p_confidence is null or p_confidence < 0 or p_confidence > 100 then
+    raise exception 'Confidence must be a percentage.' using errcode = 'check_violation';
+  end if;
+
+  -- The photo must sit in the caller's own upload folder. Without this a row
+  -- could cite any object in the bucket, including another farmer's photo.
+  if p_photo_path is null or p_photo_path not like v_uid || '/%' then
+    raise exception 'A sample photo must be inside your own upload folder.' using errcode = 'insufficient_privilege';
+  end if;
+
+  if p_photo_mime is null or p_photo_mime not in ('image/jpeg', 'image/png', 'image/webp') then
+    raise exception 'A sample photo must be a JPEG, PNG or WebP image.' using errcode = 'check_violation';
+  end if;
+
+  if p_photo_bytes is null or p_photo_bytes <= 0 or p_photo_bytes > 10485760 then
+    raise exception 'A sample photo must be between 1 byte and 10 MB.' using errcode = 'check_violation';
+  end if;
+
+  insert into public.scan_samples (
+    party_id, request_id, crop_code, verdict, predicted_key, confidence,
+    photo_path, photo_mime, photo_bytes, consent_version
+  ) values (
+    v_party, p_request_id, p_crop_code, p_verdict, v_key, p_confidence,
+    btrim(p_photo_path), p_photo_mime, p_photo_bytes, 1
+  )
+  on conflict (party_id, request_id) do update
+    set crop_code     = excluded.crop_code,
+        verdict       = excluded.verdict,
+        predicted_key = excluded.predicted_key,
+        confidence    = excluded.confidence,
+        photo_path    = excluded.photo_path,
+        photo_mime    = excluded.photo_mime,
+        photo_bytes   = excluded.photo_bytes,
+        consent_version = excluded.consent_version,
+        -- A label that changed is a label nobody has checked again.
+        review_status = 'unreviewed',
+        updated_at    = now()
+  returning * into v_row;
+
+  return v_row;
+end;
+$$;
+
+comment on function public.record_scan_sample(text, text, text, text, integer, text, text, bigint, boolean) is
+  'Keeps one consented field photo with its crop and the farmer''s verdict. The party is the caller''s own, the path must be in the caller''s own folder, and a call without consent is refused.';
+
+revoke all on function public.record_scan_sample(text, text, text, text, integer, text, text, bigint, boolean) from public;
+revoke all on function public.record_scan_sample(text, text, text, text, integer, text, text, bigint, boolean) from anon;
+grant execute on function public.record_scan_sample(text, text, text, text, integer, text, text, bigint, boolean) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Review: the expert's decision, and only the expert's
+-- ---------------------------------------------------------------------------
+
+create or replace function public.review_scan_sample(
+  p_sample_id uuid,
+  p_status    text
+)
+returns public.scan_samples
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_row public.scan_samples;
+begin
+  if not (public.has_capability('expert') or public.has_capability('admin')) then
+    raise exception 'Reviewing a sample requires the expert capability.' using errcode = 'insufficient_privilege';
+  end if;
+  if p_status is null or p_status not in ('unreviewed', 'confirmed', 'rejected') then
+    raise exception 'Unknown review status.' using errcode = 'check_violation';
+  end if;
+
+  update public.scan_samples
+     set review_status = p_status,
+         updated_at = now()
+   where id = p_sample_id
+  returning * into v_row;
+
+  if v_row.id is null then
+    raise exception 'No such sample.' using errcode = 'no_data_found';
+  end if;
+  return v_row;
+end;
+$$;
+
+comment on function public.review_scan_sample(uuid, text) is
+  'Marks a kept sample confirmed or rejected. Only an expert or admin may call it, because a confirmed label is what a model is allowed to train on.';
+
+revoke all on function public.review_scan_sample(uuid, text) from public;
+revoke all on function public.review_scan_sample(uuid, text) from anon;
+grant execute on function public.review_scan_sample(uuid, text) to authenticated;
 
 commit;

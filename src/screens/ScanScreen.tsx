@@ -34,6 +34,8 @@ import {
   ChoiceboxItemTitle,
 } from '@/components/kibo-ui/choicebox';
 import { toImageRef } from '@/scan/imageRef';
+import { readLeaf } from '@/scan/leafModel';
+import { toScanSample } from '@/scan/sample';
 import { useStockists } from '@/services/hooks';
 import { useServices } from '@/services/registry';
 import type { AiScanResult } from '@/services/types';
@@ -115,11 +117,26 @@ export function ScanScreen({
   const [framing, setFraming] = useState<File | null>(null);
   const [preparing, setPreparing] = useState(false);
   /** What was sent: the data URL the model reads, and a local URL for the bubble. */
-  const [photo, setPhoto] = useState<{ imageRef: string; previewUrl: string } | null>(null);
+  const [photo, setPhoto] = useState<{
+    imageRef: string;
+    previewUrl: string;
+    /** Kept so the on-device classifier can read the same pixels. */
+    blob: Blob;
+  } | null>(null);
   const [result, setResult] = useState<AiScanResult | null>(null);
   /** The farmer's answer to the verdict, and whether it reached the gateway. */
   const [rating, setRating] = useState<'helpful' | 'not_this' | null>(null);
   const [ratingState, setRatingState] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle');
+  /**
+   * The separate question that follows "Not this": may this photo be kept?
+   *
+   * `idle` and `asked` are the two states before an answer, and `declined` is an
+   * answer — not an error. A refusal hides the card and stores nothing. The photo
+   * is never uploaded while this is anything other than `saving`.
+   */
+  const [keepState, setKeepState] = useState<
+    'idle' | 'asking' | 'saving' | 'saved' | 'declined' | 'failed'
+  >('idle');
 
   const camera = useRef<HTMLInputElement | null>(null);
   const gallery = useRef<HTMLInputElement | null>(null);
@@ -154,10 +171,15 @@ export function ScanScreen({
          2G line. `compressImage` never upscales, so a small photo is sent as is. */
       const compressed = await compressImage(picked, { mimeType: 'image/jpeg', maxEdge: 1280 });
       const imageRef = await toImageRef(compressed.blob);
-      setPhoto({ imageRef, previewUrl: URL.createObjectURL(compressed.blob) });
+      setPhoto({
+        imageRef,
+        previewUrl: URL.createObjectURL(compressed.blob),
+        blob: compressed.blob,
+      });
       setResult(null);
       setRating(null);
       setRatingState('idle');
+      setKeepState('idle');
       setStep('crop');
     } catch {
       toast.error(t('scan.error.photo'));
@@ -174,13 +196,29 @@ export function ScanScreen({
     }
     setStep('analysing');
     try {
+      /*
+       * The app's own classifier first, on this phone.
+       *
+       * It is the reading the vision model is worst at: measured on this
+       * project's photos, PlantVillage MobileNetV2 named maize common rust at
+       * 98% where the general model said 60%. Capped at four seconds because a
+       * first run loads 9 MB of weights, and a slow phone must not look stuck —
+       * no reading is a normal scan, a frozen screen is not.
+       */
+      const leaf = await Promise.race([
+        readLeaf(photo.blob, crop.code).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4_000)),
+      ]);
+
       const diagnosis = await services.ai.diagnose(photo.imageRef, {
         cropCode: crop.code,
         language: locale === 'ur' ? 'ur' : 'en',
+        ...(leaf ? { specialist: leaf } : {}),
       });
       setResult(diagnosis);
       setRating(null);
       setRatingState('idle');
+      setKeepState('idle');
       setStep(diagnosis.gate === 'agriculture' ? 'result' : 'refused');
     } catch {
       /* The server answers 401 for a guest and 502/503 when the model is down;
@@ -211,9 +249,41 @@ export function ScanScreen({
         verdict === 'helpful' ? undefined : 'incorrect',
       );
       setRatingState('sent');
+      /* "Not this" is the one answer that carries information a model can learn
+         from, so it is also the one that asks about keeping the photo. Asking
+         after the rating, not before it, keeps a privacy question from standing
+         between the farmer and the correction he wanted to give. */
+      if (verdict === 'not_this') setKeepState('asking');
     } catch {
       setRating(null);
       setRatingState('failed');
+    }
+  };
+
+  /**
+   * The consent, then the upload.
+   *
+   * Called only from the "Yes, keep it" button. When the sample cannot be built —
+   * no photo, no request id, an unsupported crop — nothing is uploaded and the
+   * card says so honestly instead of pretending a photo was kept.
+   */
+  const keepPhoto = async () => {
+    const sample = toScanSample({
+      photo: photo?.blob ?? null,
+      cropCode: crop.code,
+      verdict: 'not_this',
+      result,
+    });
+    if (!sample) {
+      setKeepState('failed');
+      return;
+    }
+    setKeepState('saving');
+    try {
+      await services.ai.contributeScanSample(sample);
+      setKeepState('saved');
+    } catch {
+      setKeepState('failed');
     }
   };
 
@@ -222,6 +292,7 @@ export function ScanScreen({
     setPhoto(null);
     setRating(null);
     setRatingState('idle');
+    setKeepState('idle');
     setStep('capture');
   };
 
@@ -538,6 +609,19 @@ export function ScanScreen({
             </>
           ) : null}
 
+          {/* A diagnosis without a treatment is deliberate, not missing data:
+              the server withholds the treatment line below its confirmation
+              threshold. Saying so is the difference between "we are not sure"
+              and a screen that looks like it forgot to load the advice. */}
+          {result.diagnosis && !result.treatment ? (
+            <>
+              <p className="mt-3 text-overline text-muted-foreground uppercase">
+                {t('scan.result.treatment')}
+              </p>
+              <p className="mt-1 text-body-sm leading-relaxed">{t('scan.result.withheld')}</p>
+            </>
+          ) : null}
+
           {result.treatment ? (
             <>
               <p className="mt-3 text-overline text-muted-foreground uppercase">
@@ -636,6 +720,47 @@ export function ScanScreen({
             {ratingState === 'failed' ? (
               <p role="alert" className="mt-2 text-label text-red-700 dark:text-red-100">
                 {t('scan.feedback.failed')}
+              </p>
+            ) : null}
+
+            {/* The consent question, and only after "Not this". Nothing is uploaded
+                until the farmer presses the yes button, and a no leaves no trace
+                beyond the rating he already sent. */}
+            {keepState === 'asking' || keepState === 'saving' ? (
+              <div className="mt-3 border-t border-border pt-3">
+                <p className="text-body-sm font-medium">{t('scan.keep.prompt')}</p>
+                <p className="mt-1 text-caption leading-relaxed text-muted-foreground">
+                  {t('scan.keep.body')}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={keepState === 'saving'}
+                    onClick={() => void keepPhoto()}
+                    className="inline-flex min-h-11 items-center rounded-full bg-brand px-3.5 text-label font-medium text-brand-foreground disabled:opacity-50"
+                  >
+                    {t('scan.keep.yes')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={keepState === 'saving'}
+                    onClick={() => setKeepState('declined')}
+                    className="inline-flex min-h-11 items-center rounded-full border border-border bg-card px-3.5 text-label disabled:opacity-50"
+                  >
+                    {t('scan.keep.no')}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {keepState === 'saved' ? (
+              <p role="status" className="mt-2 text-label text-brand">
+                {t('scan.keep.saved')}
+              </p>
+            ) : null}
+            {keepState === 'failed' ? (
+              <p role="alert" className="mt-2 text-label text-amber-800 dark:text-amber-100">
+                {t('scan.keep.failed')}
               </p>
             ) : null}
           </div>

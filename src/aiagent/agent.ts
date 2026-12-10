@@ -107,6 +107,29 @@ export type AgentReply =
  * are attached to the question, so the model can answer any wording from the
  * same data — and this app still owns the data, the prompt and the key.
  */
+/**
+ * The one failure a farmer can fix in two taps.
+ *
+ * Exported so a screen can produce it without a round trip. A guest's photo used
+ * to travel to the gateway, be refused, and come back as "That could not be
+ * answered / Sign in to use the assistant." — a status message instead of the
+ * sign-in card that carries the button.
+ */
+export const SIGN_IN_FAILURE = {
+  kind: 'failed',
+  message: 'Sign in to use the assistant.',
+  signInRequired: true,
+} satisfies AgentReply;
+
+/** Any thrown failure, as the `failed` reply the screen renders. */
+function failedReply(failure: unknown): AgentReply {
+  return {
+    kind: 'failed',
+    message: failure instanceof Error ? failure.message : 'The service could not be reached.',
+    ...(signInRequired(failure) ? { signInRequired: true } : {}),
+  };
+}
+
 export async function respond(question: string, deps: AgentDeps): Promise<AgentReply> {
   try {
     /* A failed reading must not fail the conversation: the model is told what is
@@ -125,11 +148,7 @@ export async function respond(question: string, deps: AgentDeps): Promise<AgentR
     });
     return { kind: 'answer', answer };
   } catch (failure) {
-    return {
-      kind: 'failed',
-      message: failure instanceof Error ? failure.message : 'The service could not be reached.',
-      ...(signInRequired(failure) ? { signInRequired: true } : {}),
-    };
+    return failedReply(failure);
   }
 }
 
@@ -159,9 +178,12 @@ export async function diagnosePhoto(
     });
     return { kind: 'scan', result };
   } catch (failure) {
-    return {
-      kind: 'failed',
-      message: failure instanceof Error ? failure.message : 'The service could not be reached.',
-    };
+    /*
+     * The same mapping as a question, because it is the same gateway: a photo
+     * used to lose `signInRequired` here, and a refused guest was told "That
+     * could not be answered" with a 401 sentence under it instead of being
+     * offered the sign-in button.
+     */
+    return failedReply(failure);
   }
 }

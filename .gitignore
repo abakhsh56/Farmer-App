@@ -3,6 +3,8 @@ node_modules/
 
 # Build output
 dist/
+# The standalone admin console's bundle. Built by `npm run admin:build`.
+dist-admin/
 *.tsbuildinfo
 
 # The previous app and its design system. Kept on disk, deliberately out of
@@ -81,3 +83,6 @@ deploy-site/
 # an artifact. `release/environments.json` is the registry and stays tracked.
 release/*.json
 !release/environments.json
+
+# The leaf-model measurement harness: dependencies only.
+model-server/node_modules/

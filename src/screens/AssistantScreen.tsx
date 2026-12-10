@@ -13,7 +13,13 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useAiCredits } from '@/aiagent/AiCreditsProvider';
-import { diagnosePhoto, respond, type AgentDeps, type AgentReply } from '@/aiagent/agent';
+import {
+  SIGN_IN_FAILURE,
+  diagnosePhoto,
+  respond,
+  type AgentDeps,
+  type AgentReply,
+} from '@/aiagent/agent';
 import { useCredit } from '@/credit/CreditProvider';
 import { append, createState, hydrate, serialise, turnId, type AssistantState } from '@/assistant/store';
 import {
@@ -118,7 +124,7 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
    */
   const shopApi = useShopApi();
   const speech = useSpeech();
-  const { account } = useSession();
+  const { account, isGuest } = useSession();
 
   /*
    * The conversation belongs to the *account* when there is one, exactly like
@@ -574,6 +580,35 @@ export function AssistantScreen({ onBack }: { onBack: () => void }) {
   /** The framed photo, made smaller before it leaves the phone and then diagnosed. */
   const diagnose = async (picked: Blob) => {
     if (thinking) return;
+
+    /*
+     * The gateway needs a signed-in farmer, because the daily allowance is per
+     * farmer. A guest's photo used to be compressed, uploaded and refused with
+     * 401, so the reply read "That could not be answered / Sign in to use the
+     * assistant." — the one thing they could act on, worded as a broken bot, and
+     * a credit spent on it. The photo stays in the thread; the answer slot gets
+     * the sign-in card with its button.
+     */
+    if (isGuest) {
+      push({
+        id: turnId(),
+        at: Date.now(),
+        role: 'farmer' as const,
+        text: '',
+        photo: (picked as File).name ?? 'photo.jpg',
+      });
+      const refused: Live = { kind: 'reply', reply: SIGN_IN_FAILURE };
+      const answered = {
+        id: turnId(),
+        at: Date.now(),
+        role: 'assistant' as const,
+        ...summarise(refused, t, locale),
+      };
+      live.current.set(answered.id, refused);
+      push(answered);
+      return;
+    }
+
     if (!credits.spend('scan')) {
       toast.error(t(credits.refusedReason('scan') ?? 'agent.credits.exhausted'));
       return;

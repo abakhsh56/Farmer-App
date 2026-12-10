@@ -1224,6 +1224,13 @@ export const en = {
   'scan.feedback.notThis': 'Not this',
   'scan.feedback.thanks': 'Thanks. This helps correct the answer.',
   'scan.feedback.failed': 'Feedback could not be sent. Try again.',
+  'scan.keep.prompt': 'Keep this photo to train the model?',
+  'scan.keep.body':
+    'You said this is not the problem. If you agree, we keep this photo with your crop and your answer. Your name and phone number are not stored with it. You can say no.',
+  'scan.keep.yes': 'Yes, keep it',
+  'scan.keep.no': 'No, do not keep it',
+  'scan.keep.saved': 'Saved. Thank you. This photo will help the model learn local crops.',
+  'scan.keep.failed': 'The photo was not saved. Your rating was still sent.',
   'scan.answer.local': 'A farming question was recognised, but no live answer was returned.',
   'scan.sources.title': 'Sources',
   'scan.sources.verified': 'Source-verified',
@@ -1240,6 +1247,16 @@ export const en = {
     'The assistant is not confident enough to name a treatment. Send the photos to a verified expert.',
   'scan.escalate.cta': 'Ask a verified expert',
   'scan.escalate.sent': 'Sent for expert review',
+  'scan.result.withheld':
+    'No treatment is recommended from this photo. The match is not strong enough to name one safely. Check the symptoms against the plant, take a clearer photo of the affected leaf, or ask a verified expert.',
+  'scan.reason.disagree':
+    'Two independent checks named different problems, so neither one is confirmed.',
+  'scan.reason.close':
+    'The best match was too close to a second possibility to confirm it.',
+  'scan.reason.outOfSet':
+    'A check recognised something that is not in the approved list for this crop.',
+  'scan.reason.crop':
+    'The photo does not look like the crop you selected, so it was not diagnosed.',
   'scan.offDomain.title': 'I can only help with farming',
   'scan.offDomain.body':
     'This assistant answers crop, weather, pesticide and dealer questions from approved agricultural sources. For anything else, try the Community.',
@@ -3031,6 +3048,13 @@ const urBase = {
   'scan.feedback.notThis': 'یہ نہیں',
   'scan.feedback.thanks': 'شکریہ۔ اس سے جواب درست کرنے میں مدد ملے گی۔',
   'scan.feedback.failed': 'فیڈبیک نہیں بھیجا جا سکا۔ دوبارہ کوشش کریں۔',
+  'scan.keep.prompt': 'کیا یہ تصویر ماڈل کی تربیت کے لیے رکھیں؟',
+  'scan.keep.body':
+    'آپ نے کہا کہ یہ مسئلہ نہیں۔ اگر آپ اجازت دیں تو ہم یہ تصویر آپ کی فصل اور آپ کے جواب کے ساتھ رکھیں گے۔ آپ کا نام اور فون نمبر اس کے ساتھ محفوظ نہیں ہوگا۔ آپ انکار کر سکتے ہیں۔',
+  'scan.keep.yes': 'جی ہاں، رکھیں',
+  'scan.keep.no': 'نہیں، نہ رکھیں',
+  'scan.keep.saved': 'محفوظ ہو گئی۔ شکریہ۔ یہ تصویر ماڈل کو مقامی فصلوں سے سیکھنے میں مدد دے گی۔',
+  'scan.keep.failed': 'تصویر محفوظ نہیں ہو سکی۔ آپ کی رائے پھر بھی بھیج دی گئی ہے۔',
   'scan.answer.local': 'زرعی سوال سمجھا گیا، مگر کوئی لائیو جواب نہیں ملا۔',
   'scan.sources.title': 'ذرائع',
   'scan.sources.verified': 'ذریعے سے تصدیق شدہ',
@@ -3046,6 +3070,12 @@ const urBase = {
   'scan.escalate.body': 'معاون اتنا یقین نہیں رکھتا کہ دوا بتائے۔ تصویریں تصدیق شدہ ماہر کو بھیجیں۔',
   'scan.escalate.cta': 'تصدیق شدہ ماہر سے پوچھیں',
   'scan.escalate.sent': 'ماہر کے پاس بھیج دیا',
+  'scan.result.withheld':
+    'اس تصویر کی بنیاد پر کسی دوا کی سفارش نہیں کی جا رہی۔ مطابقت اتنی مضبوط نہیں کہ محفوظ طریقے سے دوا بتائی جا سکے۔ علامات پودے سے ملائیں، متاثرہ پتے کی واضح تصویر لیں، یا تصدیق شدہ ماہر سے پوچھیں۔',
+  'scan.reason.disagree': 'دو الگ جانچوں نے مختلف مسائل بتائے، اس لیے کسی ایک کی تصدیق نہیں ہوئی۔',
+  'scan.reason.close': 'سب سے قریبی مطابقت دوسرے امکان کے بہت قریب تھی، اس لیے تصدیق نہیں ہو سکی۔',
+  'scan.reason.outOfSet': 'جانچ نے ایسی چیز پہچانی جو اس فصل کی منظور شدہ فہرست میں نہیں۔',
+  'scan.reason.crop': 'تصویر آپ کی منتخب کردہ فصل جیسی نہیں لگتی، اس لیے تشخیص نہیں کی گئی۔',
   'scan.offDomain.title': 'میں صرف کھیتی میں مدد کر سکتا ہوں',
   'scan.offDomain.body':
     'یہ معاون منظور شدہ زرعی ذرائع سے فصل، موسم، دوا اور دکاندار کے سوالوں کا جواب دیتا ہے۔ باقی باتوں کے لیے برادری میں پوچھیں۔',
