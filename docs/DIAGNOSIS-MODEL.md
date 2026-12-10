@@ -216,7 +216,7 @@ asks one more question: may this photo be kept? Only a yes uploads anything.
 | Column | Meaning |
 |---|---|
 | `party_id` | the farmer who agreed; deleted with his account |
-| `request_id` | the gateway's opaque id for the verdict, so a sample joins its rating |
+| `request_id` | the gateway's opaque id for the verdict. It matches `ai_request_events.client_request_id`, so a sample joins its rating |
 | `crop_code` | `cotton` / `wheat` / `maize` / `rice` |
 | `verdict` | `not_this` or `helpful` |
 | `predicted_key` | the approved entry he was shown, e.g. `Maize___Northern_Leaf_Blight` |
@@ -238,13 +238,26 @@ consent.
 
 **Reading the set for training or evaluation** (service role, never the app):
 
+The rating is not in this table. It hangs off the gateway's own event, so the
+join goes through `ai_request_events`: the sample's `request_id` is that table's
+`client_request_id`, and `ai_answer_feedback.event_id` is the event's `id`. One
+query returns the photo, the label and what the farmer said about the answer.
+
 ```sql
 select s.id, s.crop_code, s.verdict, s.predicted_key, s.confidence,
-       s.photo_path, s.created_at
+       s.photo_path, s.created_at, f.helpful, f.reason
   from public.scan_samples s
+  join public.ai_request_events r
+    on r.client_request_id = s.request_id
+   and r.party_id = s.party_id
+  left join public.ai_answer_feedback f on f.event_id = r.id
  where s.review_status = 'confirmed'
  order by s.crop_code, s.created_at;
 ```
+
+Checked on staging on 2026-12-10 with a real farmer account: one row, crop
+`maize`, `verdict = not_this`, `predicted_key = corn_common_rust`, and the same
+query returned `helpful = false, reason = incorrect` for it.
 
 Download each `photo_path` from the `scan-dataset` bucket and score the candidate
 model over the labelled subsets per crop. Use `model-server/eval.mjs` for the
