@@ -53,6 +53,8 @@ import {
   validateGeneralAnswer,
 } from '../_shared/aiGuard.ts';
 import { DISEASES, diseasesForCrop, findDisease } from './_shared/diseases.ts';
+import { decideDiagnosis, type ConfidenceTier } from './_shared/diagnosis.ts';
+import { classifyLeaf, readingFromClient } from './_shared/specialist.ts';
 import {
   claimAiRequest,
   finishAiRequest,
@@ -126,7 +128,17 @@ type AiAnswer = {
 type AiScanResult = {
   gate: Gate;
   diagnosis: string | null;
+  /**
+   * The approved entry's stable key.
+   *
+   * The name below is written for the farmer and changes with the language; this
+   * is what a collected field sample is labelled with, so a training run can join
+   * on it years later without matching a translated sentence.
+   */
+  diagnosisKey?: string;
   confidence: number;
+  /** How the server rated its own verdict; only `confirmed` carries a treatment. */
+  confidenceTier?: ConfidenceTier;
   uncertaintyKey: string | null;
   product?: {
     canonicalId: string;
@@ -980,9 +992,20 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
    */
   const scanCrop = effective.cropCode === 'maize' ? 'corn' : (effective.cropCode ?? null);
   const cropCandidates = scanCrop ? diseasesForCrop(scanCrop) : [];
-  const candidateList = (cropCandidates.length > 0 ? cropCandidates : DISEASES).map(
-    (entry) => entry.className,
-  );
+  /*
+   * "None of these" is offered as a real class.
+   *
+   * Without it the model had only wrong answers to choose from: a rice leaf
+   * submitted as cotton had to become one of two cotton entries, and it picked
+   * pink bollworm at 88%. An explicit option to say the leaf fits nothing in the
+   * list is cheaper for the model than inventing a fit, and it resolves to
+   * `not_covered`, which carries no treatment at all.
+   */
+  const NONE_CLASS = 'No_confident_match';
+  const candidateList = [
+    ...(cropCandidates.length > 0 ? cropCandidates : DISEASES).map((entry) => entry.className),
+    NONE_CLASS,
+  ];
 
   /*
    * What crop is really in the photo, asked before anything is named.
@@ -995,7 +1018,35 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
    * recommended. If the check itself fails, the scan continues — a flaky model
    * must not turn into a dead screen.
    */
-  const detectedCrop = await identifyCrop(rawImage);
+  /*
+   * Two independent readings, in parallel.
+   *
+   * `identifyCrop` answers "is this even our crop?"; the specialist answers
+   * "which disease, with what probability?". Neither is trusted alone: a model
+   * that names a disease and cannot say what plant it is on is not a diagnosis,
+   * and one classifier is one opinion.
+   */
+  const [detectedCrop, remoteSpecialist] = await Promise.all([
+    identifyCrop(rawImage),
+    classifyLeaf(rawImage, scanCrop),
+  ]);
+  /*
+   * The phone's own classifier, when it sent one.
+   *
+   * The app ships the PlantVillage model and runs it on the device, so a scan has
+   * a trained second opinion with no server, key or vendor in the path. A
+   * configured `PLANT_MODEL_URL` still wins — a service is easier to update than
+   * an installed app — and a validated device reading fills the gap when it is
+   * not set. `readingFromClient` refuses any class the table does not publish.
+   */
+  const specialist =
+    remoteSpecialist.ok
+      ? remoteSpecialist
+      : (readingFromClient(
+          (context as { specialist?: unknown }).specialist,
+          scanCrop,
+          DISEASES,
+        ) ?? remoteSpecialist);
   const cropMismatch =
     Boolean(scanCrop) &&
     detectedCrop !== null &&
@@ -1199,32 +1250,75 @@ async function handleDiagnose(body: Record<string, unknown>, caller: AuthedCalle
    * confidence may not exceed the uncertainty line: the entry is approved
    * guidance, but nothing was matched against a source row for this photo.
    */
-  const confidence = backing
+  const evidenceConfidence = backing
     ? Math.round(Math.min(88, modelConfidence * 0.4 + confidenceFor(ordered, effective) * 0.6))
-    : Math.min(60, modelConfidence);
+    : modelConfidence;
 
+  /*
+   * The specialist's class, resolved exactly as the vision model's was: an entry
+   * that belongs to another crop is no opinion, not a disagreement.
+   */
+  const specialistEntry = specialist.className ? findDisease(specialist.className) : null;
+  const specialistKey =
+    specialistEntry && (!scanCrop || specialistEntry.crop === scanCrop)
+      ? specialistEntry.key
+      : null;
+
+  /*
+   * The gate, not a threshold on the phone.
+   *
+   * `decideDiagnosis` is where a reading becomes a diagnosis, and it is the only
+   * place a treatment is allowed through. Keeping that decision server-side also
+   * means an older installed build cannot print a spray for a verdict this
+   * build withheld: the field simply is not in the response.
+   */
+  const verdict = decideDiagnosis({
+    curatedKey: curated.key,
+    visionConfidence: evidenceConfidence,
+    specialist: specialist.ok
+      ? {
+          resolvedKey: specialistKey,
+          confidence: specialist.confidence,
+          runnerUp: specialist.runnerUp,
+        }
+      : null,
+    detectedCrop,
+    crop: scanCrop,
+    hasTreatment: Boolean(curated.treatmentEn),
+    backedByKnowledge: Boolean(backing),
+  });
+
+  const confidence = verdict.confidence;
   const product =
-    backing && confidence >= CONFIDENCE_THRESHOLD && backing.evidenceTier === 'verified'
+    verdict.productAllowed && backing && backing.evidenceTier === 'verified'
       ? await productChain(client, backing)
       : undefined;
   const citations = backing ? citationsFor(ordered, effective, language) : [];
   citationCount = citations.length;
   outcome = 'ok';
-  errorCode = null;
+  errorCode = verdict.tier === 'confirmed' ? null : `diagnosis_${verdict.reason}`;
   await finish();
 
   const result: AiScanResult = {
     gate: 'agriculture',
     diagnosis: diagnosisName,
+    diagnosisKey: curated.key,
     confidence,
-    uncertaintyKey: confidence < CONFIDENCE_THRESHOLD ? 'scan.uncertainty' : null,
+    confidenceTier: verdict.tier,
+    uncertaintyKey: verdict.uncertaintyKey,
+    /* Symptoms and cause still travel below the threshold: they are what lets a
+       farmer check the verdict, and neither one tells anybody to spray. */
     symptoms: language === 'ur' ? curated.symptomsUr : curated.symptomsEn,
     explanation: (language === 'ur' ? curated.causesUr : curated.causesEn).join(' '),
-    treatment: language === 'ur' ? curated.treatmentUr : curated.treatmentEn,
-    guidanceSource: curated.source,
+    ...(verdict.treatmentAllowed
+      ? {
+          treatment: language === 'ur' ? curated.treatmentUr : curated.treatmentEn,
+          guidanceSource: curated.source,
+        }
+      : {}),
     ...(product ? { product } : {}),
     citations,
-    escalate: confidence < CONFIDENCE_THRESHOLD,
+    escalate: verdict.tier !== 'confirmed',
     ...(requestId ? { requestId } : {}),
   };
   return json(result);

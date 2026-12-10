@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { respond, type AgentDeps } from './agent';
+import { diagnosePhoto, respond, type AgentDeps } from './agent';
 import type { AiAnswer, AiAppData, AiContext, Sourced } from '@/services/types';
 
 /**
@@ -118,6 +118,23 @@ describe('asking the assistant', () => {
       'kia hall h',
       deps({
         ask: async () => {
+          throw refusal;
+        },
+      }),
+    );
+    expect(reply.kind).toBe('failed');
+    if (reply.kind !== 'failed') return;
+    expect(reply.signInRequired).toBe(true);
+  });
+
+  it('keeps the sign-in signal on a photo, not only on a question', async () => {
+    const refusal = Object.assign(new Error('Sign in to use the assistant.'), {
+      reason: 'sign_in_required',
+    });
+    const reply = await diagnosePhoto(
+      'data:image/jpeg;base64,AAAA',
+      deps({
+        diagnose: async () => {
           throw refusal;
         },
       }),

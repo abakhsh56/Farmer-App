@@ -328,8 +328,27 @@ export type AiContext = {
   language: string;
   /** Freshness of the weather the answer may cite. */
   weatherUsable?: boolean;
-  /** Recent behaviour, already weighted. Relevance only, never asserted as fact. */
+  /**
+   * Recent behaviour, already weighted. Relevance only, never asserted as fact.
+   */
   signalSubjects?: string[];
+  /**
+   * The leaf classifier's reading, computed on the device by the app's own
+   * PlantVillage model.
+   *
+   * It is a second opinion, never a verdict: the gateway checks that the class is
+   * one the knowledge table publishes and belongs to the chosen crop, then
+   * requires it and the vision model to agree before a treatment is named. A
+   * device that sends nothing is a device with no second opinion, which is how
+   * the app behaved before the model existed.
+   */
+  specialist?: {
+    className: string;
+    /** 0–1. */
+    confidence: number;
+    /** 0–1, the next class in the same crop, used for the margin check. */
+    runnerUp?: number | null;
+  };
   /**
    * The last few turns of this farmer's conversation, oldest first. It is what
    * makes a follow-up ("aur uske baad?") answerable; the gateway treats it as
@@ -416,7 +435,20 @@ export type AiFeedbackReason = 'incorrect' | 'unsafe' | 'unclear' | 'other';
 export type AiScanResult = {
   gate: AiGate;
   diagnosis: string | null;
+  /**
+   * The approved entry the verdict came from, as a stable key.
+   *
+   * The display name is written for the farmer and changes with the language;
+   * this is the identity a collected sample and a training run can join on.
+   */
+  diagnosisKey?: string;
   confidence: number;
+  /**
+   * How the server rated its own verdict. Only `confirmed` may carry a
+   * treatment or a product; `likely` names the problem and stops there, so a
+   * spray is never printed for a match the server would not stand behind.
+   */
+  confidenceTier?: 'confirmed' | 'likely' | 'uncertain' | 'refused';
   /** The uncertainty sentence the UI must show above the answer. */
   uncertaintyKey: MessageKey | null;
   /**
@@ -461,7 +493,34 @@ export interface AiProvider {
    * only when one is present rather than sending into the void.
    */
   feedback(requestId: string, helpful: boolean, reason?: AiFeedbackReason): Promise<void>;
+  /**
+   * Keeps a scan photo with the crop and the farmer's verdict, after he agreed.
+   *
+   * Only called when the farmer pressed "Not this" and then said yes to keeping
+   * the photo. A refusal is not an error and is never sent; this method is the
+   * upload, and a provider without a dataset backend records it on the device.
+   */
+  contributeScanSample(sample: ScanSample): Promise<void>;
 }
+
+/**
+ * One consented field photo and the label that goes with it.
+ *
+ * `predictedKey` is the entry the farmer was shown. For `not_this` it is a
+ * negative for that class, not a label for another one — the app does not know
+ * what the plant actually has, and does not pretend to.
+ */
+export type ScanSample = {
+  photo: Blob;
+  /** One of `cotton`, `wheat`, `maize`, `rice`. */
+  cropCode: string;
+  verdict: 'helpful' | 'not_this';
+  predictedKey: string | null;
+  /** 0–100, as the gateway reported it. */
+  confidence: number;
+  /** The opaque id the gateway echoed, so the sample joins its rating. */
+  requestId: string;
+};
 
 /**
  * Below this, the answer is presented as uncertain and a human hand-off is

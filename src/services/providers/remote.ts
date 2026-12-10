@@ -45,6 +45,7 @@ import type {
   ProductHit,
   ProductSearchQuery,
   Repository,
+  ScanSample,
   Sourced,
   StockistQuery,
   WeatherDay,
@@ -52,7 +53,7 @@ import type {
   WeatherProvider,
 } from '../types';
 import { serviceConfig } from '../config';
-import { currentAccessToken, getSupabaseClient } from '../supabaseClient';
+import { currentAccessToken, currentAuthUserId, getSupabaseClient } from '../supabaseClient';
 import type { MessageKey } from '../../i18n/catalog';
 
 /* -------------------------------------------------------------------------- */
@@ -668,6 +669,51 @@ export class RemoteAiProvider implements AiProvider {
     reason?: AiFeedbackReason,
   ): Promise<void> {
     await this.post<{ ok: true }>('/feedback', { requestId, helpful, ...(reason ? { reason } : {}) });
+  }
+
+  /**
+   * Uploads the photo, then records the row.
+   *
+   * Two steps in this order on purpose: the database refuses a row whose path is
+   * not an object the farmer actually uploaded, so the object must exist first.
+   * The path starts with the session's own auth id because the bucket policy
+   * requires it — nothing here decides who the farmer is.
+   *
+   * `p_consent: true` is not a formality. It is the last of three gates, and the
+   * function raises without it; this provider only ever calls the method after the
+   * farmer answered yes on the screen.
+   */
+  async contributeScanSample(sample: ScanSample): Promise<void> {
+    const client = await supabase();
+    if (!client) throw new Error('The dataset backend is not configured.');
+
+    const userId = await currentAuthUserId();
+    if (!userId) throw new AiSignInRequiredError();
+
+    const type =
+      sample.photo.type && ['image/jpeg', 'image/png', 'image/webp'].includes(sample.photo.type)
+        ? sample.photo.type
+        : 'image/jpeg';
+    const extension = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg';
+    const path = `${userId}/${sample.requestId}.${extension}`;
+
+    const { error: uploadError } = await client.storage
+      .from('scan-dataset')
+      .upload(path, sample.photo, { upsert: true, contentType: type });
+    if (uploadError) throw new Error(uploadError.message);
+
+    const { error } = await client.rpc('record_scan_sample', {
+      p_request_id: sample.requestId,
+      p_crop_code: sample.cropCode,
+      p_verdict: sample.verdict,
+      p_predicted_key: sample.predictedKey,
+      p_confidence: sample.confidence,
+      p_photo_path: path,
+      p_photo_mime: type,
+      p_photo_bytes: sample.photo.size,
+      p_consent: true,
+    });
+    if (error) throw new Error(error.message);
   }
 }
 

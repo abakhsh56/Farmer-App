@@ -524,6 +524,7 @@ describe('assistant', () => {
         throw new Error('diagnosis is not used by this test');
       },
       feedback: async () => {},
+      contributeScanSample: async () => {},
     };
     const services = createServices();
     services.ai = fakeAi;
@@ -591,6 +592,7 @@ describe('assistant', () => {
         throw new Error('diagnosis is not used by this test');
       },
       feedback: async () => {},
+      contributeScanSample: async () => {},
     };
     const services = createServices();
     services.ai = fakeAi;
@@ -637,6 +639,7 @@ describe('assistant', () => {
         throw new Error('diagnosis is not used by this test');
       },
       feedback: async () => {},
+      contributeScanSample: async () => {},
     };
     const services = createServices();
     services.ai = fakeAi;

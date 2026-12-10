@@ -52,6 +52,7 @@ import type {
   OtpRequest,
   OtpVerifyResult,
   Repository,
+  ScanSample,
   Sourced,
   StockistQuery,
   WeatherDay,
@@ -832,6 +833,21 @@ export class DevelopmentAiProvider implements AiProvider {
    */
   async feedback(requestId: string, helpful: boolean, reason?: AiFeedbackReason): Promise<void> {
     this.ratings.set(requestId, reason ? { helpful, reason } : { helpful });
+  }
+
+  /** Samples kept in memory, so a development session can show what it kept. */
+  readonly samples: ScanSample[] = [];
+
+  /**
+   * Kept on this device.
+   *
+   * There is no dataset bucket in development, so the photo is held in memory with
+   * the label and the screen shows the same thank-you it shows after a real
+   * upload. That keeps the whole consent path exercisable with no backend, and
+   * makes it obvious that nothing left the phone.
+   */
+  async contributeScanSample(sample: ScanSample): Promise<void> {
+    this.samples.push(sample);
   }
 }
 
