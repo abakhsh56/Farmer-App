@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BellOff, ChevronLeft, CloudSun, ShieldCheck } from 'lucide-react';
+import { BellOff, BellRing, ChevronLeft, CloudSun, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { EmptyState, ErrorState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
@@ -18,14 +18,25 @@ import {
   type PermissionStatus,
 } from '@/services/permissions';
 import { useOnline } from '@/services/persistence';
+import { enableShopPush, pushSupported, registerShopDevice } from '@/services/push';
 import { useSession } from '@/session/SessionProvider';
+import { useShopApi } from '@/shop/ShopApiProvider';
 
 /**
  * Alert settings, reached from the previously inert Notifications row in Profile.
  *
  * This is a settings screen, not an alert dashboard. It writes one explicit
- * preference object and says plainly that push delivery is unavailable in this
- * build. It does not request an OS notification permission it cannot honour.
+ * preference object, and it separates the two things a farmer can turn on:
+ *
+ *  · **Farm alerts** — weather, pest, disease and crop-stage notices, shown in the
+ *    app and, once the phone allows it, on the phone.
+ *  · **Shop messages** — a reply or an offer from the shop this phone is connected
+ *    to. That is the shop's own push, and it is on or off per phone.
+ *
+ * The second one used to be a switch that was always off and always disabled, under
+ * the sentence "push delivery is not connected in this build". That was true when it
+ * was written and wrong once the shop's push started working, so the row now reports
+ * the real state and offers the one action that changes it.
  */
 export function AlertSettingsScreen({ onBack }: { onBack: () => void }) {
   const { t } = useLocale();
@@ -67,6 +78,11 @@ export function AlertSettingsScreen({ onBack }: { onBack: () => void }) {
       return;
     }
     setFormError(null);
+    /*
+     * `push` stays false on purpose: it is the server's own alert push, which has no
+     * sender configured. The phone's shop messages are a different switch, on the
+     * shop's channel, and they are turned on below rather than written here.
+     */
     const saved = await preferences.save({
       inApp,
       push: false,
@@ -199,26 +215,7 @@ export function AlertSettingsScreen({ onBack }: { onBack: () => void }) {
 
           <PhoneNotificationsSection />
 
-          <section className="mt-4 rounded-md border border-border bg-card p-4">
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <p className="text-body font-medium">{t('alerts.settings.push')}</p>
-                <p className="mt-1 text-body-sm leading-relaxed text-muted-foreground">
-                  {t('alerts.settings.pushUnavailable')}
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={preferences.preferences.push}
-                aria-label={t('alerts.settings.push')}
-                disabled
-                className="relative mt-0.5 h-7 w-12 shrink-0 rounded-full border border-border bg-muted opacity-50"
-              >
-                <span className="absolute start-0.5 top-0.5 size-5 rounded-full bg-card shadow-sm" aria-hidden />
-              </button>
-            </div>
-          </section>
+          <ShopMessagesSection />
 
           <div className="mt-4 flex items-start gap-2 rounded-md bg-muted p-3.5">
             <ShieldCheck className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
@@ -341,6 +338,111 @@ function PhoneNotificationsSection() {
           onClick={() => void allow()}
         >
           {asking ? t('permission.asking') : t('permission.allow')}
+        </Button>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * Shop messages on this phone.
+ *
+ * It says what it controls — a reply or an offer from the shop this phone is
+ * connected to — and it reports what actually happened, not what was allowed:
+ *
+ *  · **On** only after the shop accepted this phone's token. A granted phone
+ *    permission is not the same thing: the registration can still fail because
+ *    the phone is offline or the shop did not answer, and the row used to say "On"
+ *    the moment the permission existed.
+ *  · **Could not turn on** with a retry, when the registration failed.
+ *
+ * Opening the screen re-runs the same registration the app runs on launch, so the
+ * answer is this phone's real state rather than a remembered one.
+ */
+function ShopMessagesSection() {
+  const { t } = useLocale();
+  const shop = useShopApi();
+  const supported = pushSupported();
+  const token = shop.credential?.token ?? null;
+  const shopName = shop.credential?.shopName ?? null;
+
+  const [permission, setPermission] = useState<PermissionStatus | null>(null);
+  const [registration, setRegistration] = useState<'idle' | 'checking' | 'on' | 'failed'>(
+    'idle',
+  );
+
+  useEffect(() => {
+    if (!supported || !token) return;
+    let cancelled = false;
+
+    void (async () => {
+      const next = await notificationStatus();
+      if (cancelled) return;
+      setPermission(next);
+      if (next !== 'granted') return;
+
+      setRegistration('checking');
+      const registered = await registerShopDevice(token);
+      if (!cancelled) setRegistration(registered ? 'on' : 'failed');
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [supported, token]);
+
+  const blocked = permission === 'denied';
+  const on = registration === 'on';
+  const failed = registration === 'failed';
+  const checking = registration === 'checking';
+
+  const body = !supported
+    ? t('alerts.settings.shopPushUnavailable')
+    : !token
+      ? t('alerts.settings.shopPushNoShop')
+      : blocked
+        ? t('alerts.settings.shopPushBlocked')
+        : on
+          ? t('alerts.settings.shopPushOn', { shop: shopName ?? t('chat.shopFallback') })
+          : failed
+            ? t('alerts.settings.shopPushFailed')
+            : t('alerts.settings.shopPushBody');
+
+  const enable = async () => {
+    if (!token) return;
+    setRegistration('checking');
+    const result = await enableShopPush(token);
+    if (result.status === 'registered') {
+      setRegistration('on');
+      return;
+    }
+    if (result.status === 'denied') {
+      setPermission('denied');
+      setRegistration('idle');
+      return;
+    }
+    setRegistration('failed');
+  };
+
+  return (
+    <section className="mt-4 rounded-md border border-border bg-card p-4">
+      <div className="flex items-start gap-2">
+        <span className="grid size-8 shrink-0 place-items-center rounded-full bg-brand-soft">
+          <BellRing className="size-4 text-brand" aria-hidden />
+        </span>
+        <div className="min-w-0">
+          <p className="text-body font-medium">{t('alerts.settings.shopPush')}</p>
+          <p className="mt-1 text-body-sm leading-relaxed text-muted-foreground">{body}</p>
+        </div>
+      </div>
+
+      {supported && token && !on && !blocked && !checking ? (
+        <Button
+          type="button"
+          className="mt-3 h-10 w-full rounded-full"
+          onClick={() => void enable()}
+        >
+          {failed ? t('alerts.settings.shopPushRetry') : t('alerts.settings.shopPushEnable')}
         </Button>
       ) : null}
     </section>

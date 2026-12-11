@@ -19,12 +19,23 @@
  * "unset", so the environment table in `src/services/` decides — which is the
  * rule every CI build already follows.
  */
-export function buildEnvFor(environment, base = process.env) {
-  if (environment === 'dev') return { ...base, VITE_APP_ENV: environment };
+import { pushEnabledFor } from './push-config.mjs';
+
+export function buildEnvFor(environment, base = process.env, root = process.cwd()) {
+  /*
+   * Whether this bundle can receive push is decided once, from Firebase's client
+   * file for this environment's application id, and baked in. A web layer that
+   * disagrees with the shell it runs in either registers for nothing or crashes
+   * the process — see `scripts/lib/push-config.mjs`.
+   */
+  const push = { VITE_PUSH_ENABLED: pushEnabledFor(environment, root) };
+
+  if (environment === 'dev') return { ...base, VITE_APP_ENV: environment, ...push };
 
   return {
     ...base,
     VITE_APP_ENV: environment,
+    ...push,
     VITE_SHOP_API_URL: '',
     VITE_SHOP_API_KEY: '',
     VITE_MARKETPLACE_URL: '',

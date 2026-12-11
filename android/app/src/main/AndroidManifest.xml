@@ -20,6 +20,24 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
+        <!--
+            FCM's own defaults, so a notification is drawn even when the sender does
+            not name a channel or an icon.
+
+            The icon is a white silhouette: Android renders a coloured launcher icon
+            as a solid grey square at the top of the shade. The channel is the one
+            `ensureShopChannel` creates, so the shop's notifications obey the switch
+            the farmer already knows. Without this pair, a message naming `agrishop`
+            was dropped when the channel did not exist yet, and everything else
+            arrived under the system's "Miscellaneous" channel with the wrong icon.
+        -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_agrishop" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="agrishop" />
+
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
             android:name=".MainActivity"

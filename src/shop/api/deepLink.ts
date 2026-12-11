@@ -95,3 +95,26 @@ export function parseShopLink(input: string | null | undefined): ShopLink | null
 export function invitationLink(token: string): string {
   return `${SHOP_SCHEME}://farmer?token=${encodeURIComponent(token)}`;
 }
+
+/**
+ * The link a shop notification's tap opens.
+ *
+ * A tap that starts the app from cold is not a plugin event: Capacitor only reports
+ * `pushNotificationActionPerformed` to an app that is already running, so a farmer
+ * who tapped the notification with the app closed landed on Home instead of the
+ * conversation. The sender therefore names this link as `click_action`, and Android
+ * delivers it as a normal VIEW intent — which the app already receives on launch and
+ * while running, through the `appUrlOpen` listener.
+ *
+ * It carries no query on purpose: it is a signal to open the one conversation, not a
+ * URL for the app to navigate. `parseShopLink` refuses it, so nothing here can be
+ * mistaken for a join code or an invitation token.
+ */
+export const SHOP_CHAT_LINK = `${SHOP_SCHEME}://chat`;
+
+/** Whether a URL is the notification's "open the conversation" link. */
+export function isShopChatLink(input: string | null | undefined): boolean {
+  if (!input) return false;
+  const value = input.trim().replace(/\/+$/, '').toLowerCase();
+  return value === SHOP_CHAT_LINK;
+}

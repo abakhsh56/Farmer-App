@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The small icon for a shop notification.
+
+    Android draws this in the status bar and beside the title, and it tints it to a
+    single colour — so it is one white silhouette on nothing. A launcher icon here
+    would be flattened into a grey square, which is what the app shipped until now.
+
+    Same bell as the app's own unread mark, at the 24dp notification size.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,22c1.21,0 2.2,-0.99 2.2,-2.2h-4.4c0,1.21 0.99,2.2 2.2,2.2zM19,17.6v-6.6c0,-3.28 -2.03,-5.99 -4.98,-6.72L14.02,4c0,-1.11 -0.9,-2.01 -2.01,-2.01S10,2.89 10,4v0.28C7.04,4.95 5,7.66 5,10.94v6.6L3.28,19.26v0.99h17.44v-0.99L19,17.6z" />
+</vector>

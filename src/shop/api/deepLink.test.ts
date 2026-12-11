@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normaliseShopCode, parseShopLink } from './deepLink';
+import { isShopChatLink, normaliseShopCode, parseShopLink } from './deepLink';
 
 describe('parseShopLink', () => {
   it('reads the join link from a shop sticker', () => {
@@ -41,6 +41,24 @@ describe('parseShopLink', () => {
       kind: 'join',
       code: 'AB12CD',
     });
+  });
+});
+
+describe('isShopChatLink', () => {
+  it('recognises the link a notification tap opens', () => {
+    expect(isShopChatLink('agrishop://chat')).toBe(true);
+    expect(isShopChatLink('AGRISHOP://Chat/')).toBe(true);
+  });
+
+  it('refuses a link that carries a code or a token, which is not this link', () => {
+    expect(isShopChatLink('agrishop://join?code=AB12CD')).toBe(false);
+    expect(isShopChatLink('agrishop://chat?code=AB12CD')).toBe(false);
+    expect(isShopChatLink(null)).toBe(false);
+    expect(isShopChatLink('https://farmer-app.example/chat')).toBe(false);
+  });
+
+  it('is refused by the shop-link parser, so it can never be a join or an invite', () => {
+    expect(parseShopLink('agrishop://chat')).toBeNull();
   });
 });
 
