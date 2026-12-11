@@ -592,6 +592,34 @@ export class AiSignInRequiredError extends Error {
   }
 }
 
+/**
+ * How long the assistant may wait for an answer.
+ *
+ * The gateway answers in a few seconds when it is healthy, and a farmer on a
+ * weak connection can wait longer than that. What must not happen is a request
+ * that never settles: the screen stays on "thinking" with no way out, and the
+ * only fix a farmer has is to restart the app. Forty-five seconds is long enough
+ * for a slow model on a slow phone network and short enough to give up while the
+ * farmer is still looking at the screen.
+ */
+export const AI_ASK_TIMEOUT_MS = 45_000;
+
+/**
+ * The questions already on their way to the gateway.
+ *
+ * The same question asked twice while the first is still unanswered — a double
+ * tap, or the send button pressed again because nothing seemed to happen — used
+ * to cost two model calls and could show the older answer last. One key, one
+ * request: the second caller waits on the first one's promise. A settled entry is
+ * removed, so the next ask is a real ask and a retry still reaches the model.
+ */
+const inFlightAsks = new Map<string, Promise<AiAnswer>>();
+
+/** The key two identical asks share: the farmer's words, and what travels with them. */
+function askKey(question: string, context: AiContext): string {
+  return `${question.trim().toLowerCase()}\u0000${JSON.stringify(context)}`;
+}
+
 export class RemoteAiProvider implements AiProvider {
   readonly name = 'Server AI gateway';
 
@@ -606,11 +634,28 @@ export class RemoteAiProvider implements AiProvider {
   private async post<T>(path: string, body: unknown): Promise<T> {
     if (!this.endpoint) throw new Error('AI endpoint is not configured.');
 
-    const response = await fetch(`${this.endpoint.replace(/\/+$/, '')}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(await this.authHeaders()) },
-      body: JSON.stringify(body),
-    });
+    /* The timeout covers the whole exchange, including reading the token: on a
+       phone that has just woken up, the session refresh is part of the wait. */
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), AI_ASK_TIMEOUT_MS);
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.endpoint.replace(/\/+$/, '')}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(await this.authHeaders()) },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (failure) {
+      /* An abort is our own timer, not the network refusing: say which it was. */
+      if (controller.signal.aborted) {
+        throw new Error('The assistant took too long to answer. Please try again.');
+      }
+      throw failure;
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) throw new AiSignInRequiredError();
@@ -647,7 +692,15 @@ export class RemoteAiProvider implements AiProvider {
   }
 
   async ask(question: string, context: AiContext): Promise<AiAnswer> {
-    return this.post<AiAnswer>('/ask', { question, context });
+    const key = askKey(question, context);
+    const running = inFlightAsks.get(key);
+    if (running) return running;
+
+    const call = this.post<AiAnswer>('/ask', { question, context }).finally(() => {
+      inFlightAsks.delete(key);
+    });
+    inFlightAsks.set(key, call);
+    return call;
   }
 
   async diagnose(imageRef: string, context: AiContext): Promise<AiScanResult> {

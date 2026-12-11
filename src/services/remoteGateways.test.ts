@@ -15,7 +15,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RemoteAiProvider, RemoteOtpProvider } from './providers/remote';
+import { AI_ASK_TIMEOUT_MS, RemoteAiProvider, RemoteOtpProvider } from './providers/remote';
 
 const AI = 'https://project.supabase.co/functions/v1/ai';
 const OTP = 'https://project.supabase.co/functions/v1/otp';
@@ -108,6 +108,50 @@ describe('AI gateway contract', () => {
     await expect(new RemoteAiProvider(AI).ask('hello', { language: 'en' })).rejects.toThrow(
       /503/,
     );
+  });
+
+  it('sends one request when the same question is asked twice at once', async () => {
+    let release: (value: Response) => void = () => {};
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', (url: string) => {
+      calls.push(String(url));
+      return new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    });
+
+    const provider = new RemoteAiProvider(AI);
+    const first = provider.ask('when should I sow wheat', { language: 'en' });
+    const second = provider.ask('When should I sow wheat ', { language: 'en' });
+
+    /* The fetch is reached after the token is read, so let that settle first. */
+    await new Promise((done) => setTimeout(done, 0));
+    expect(calls).toHaveLength(1);
+
+    release({
+      ok: true,
+      status: 200,
+      json: async () => ({ gate: 'agriculture', confidence: 80, citations: [], escalate: false, caveats: [] }),
+    } as Response);
+
+    const [a, b] = await Promise.all([first, second]);
+    expect(calls).toHaveLength(1);
+    expect(a).toBe(b);
+  });
+
+  it('stops waiting on a gateway that never answers', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit = {}) =>
+      new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      }),
+    );
+
+    const pending = new RemoteAiProvider(AI).ask('hello', { language: 'en' });
+    const settled = expect(pending).rejects.toThrow(/took too long/);
+    await vi.advanceTimersByTimeAsync(AI_ASK_TIMEOUT_MS + 1);
+    await settled;
+    vi.useRealTimers();
   });
 
   it('throws rather than calling anything when no endpoint is configured', async () => {
