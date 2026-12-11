@@ -287,6 +287,46 @@ export async function onPushTap(handler: (route: string | null) => void): Promis
   }
 }
 
+/**
+ * Turns shop messages on for this phone, from the settings screen.
+ *
+ * The same registration the app runs on launch, with the permission asked for at
+ * the moment the farmer presses the button — that press is the context the system
+ * dialog needs. It is a separate entry point only because the launch path must
+ * never prompt; the work after the permission is identical.
+ */
+export async function enableShopPush(shopToken: string): Promise<PushRegistration> {
+  if (!pushConfigured()) return { status: 'unavailable' };
+  if (!Capacitor.isNativePlatform()) return { status: 'unsupported' };
+  if (!shopToken) return { status: 'unavailable' };
+
+  const platform = Capacitor.getPlatform();
+  if (platform !== 'android' && platform !== 'ios') return { status: 'unsupported' };
+
+  try {
+    const { PushNotifications } = await import('@capacitor/push-notifications');
+
+    const existing = await PushNotifications.checkPermissions();
+    let permission = existing.receive;
+
+    if (permission === 'prompt' || permission === 'prompt-with-rationale') {
+      permission = (await PushNotifications.requestPermissions()).receive;
+    }
+
+    if (permission !== 'granted') return { status: 'denied' };
+
+    await ensureShopChannel();
+
+    const token = await deviceToken(PushNotifications);
+    if (!token) return { status: 'unavailable' };
+
+    const result = await farmerRegisterDevice(shopToken, token, platform);
+    return result.ok ? { status: 'registered', platform } : { status: 'unavailable' };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
 export async function requestShopOwnerPush(): Promise<PushRegistration> {
   if (!pushConfigured()) return { status: 'unavailable' };
   if (!Capacitor.isNativePlatform()) return { status: 'unsupported' };

@@ -1456,8 +1456,24 @@ export const en = {
   'alerts.settings.pest': 'Pests',
   'alerts.settings.disease': 'Disease',
   'alerts.settings.cropStage': 'Crop stage',
-  'alerts.settings.push': 'Push notifications',
-  'alerts.settings.pushUnavailable': 'Push delivery is not connected in this build. In-app alerts still work.',
+  /*
+   * The shop's own push, which is a different switch from the alert preference:
+   * it is per phone and per connected shop, and it is turned on from this screen.
+   * The row used to say push was unavailable in this build, which stopped being
+   * true once the shop's notifications started working.
+   */
+  'alerts.settings.shopPush': 'Shop messages',
+  'alerts.settings.shopPushBody':
+    'Get a notification on this phone when your shop replies or sends an offer.',
+  'alerts.settings.shopPushEnable': 'Turn on shop messages',
+  'alerts.settings.shopPushOn': 'On for {shop}.',
+  'alerts.settings.shopPushBlocked':
+    'Notifications are blocked for this app. Turn them on in the phone settings.',
+  'alerts.settings.shopPushNoShop':
+    'Connect to a shop in Chat first. Then its messages can reach this phone.',
+  'alerts.settings.shopPushUnavailable':
+    'This build cannot show shop messages on the phone. Messages still arrive in Chat.',
+  'alerts.settings.shopPushFailed': 'Shop messages could not be turned on just now.',
   'permission.phone': 'Phone notifications',
   'permission.phoneHint': 'A dealer’s reply and farm alerts can reach you when the app is closed.',
   'permission.phoneOn': 'Allowed — replies can reach you outside the app.',
@@ -3268,8 +3284,18 @@ const urBase = {
   'alerts.settings.pest': 'کیڑے',
   'alerts.settings.disease': 'بیماری',
   'alerts.settings.cropStage': 'فصل کا مرحلہ',
-  'alerts.settings.push': 'پش اطلاعات',
-  'alerts.settings.pushUnavailable': 'اس بلڈ میں پش اطلاع کی سہولت نہیں جڑی۔ ایپ کے اندر انتباہات پھر بھی کام کرتے ہیں۔',
+  'alerts.settings.shopPush': 'دکان کے پیغامات',
+  'alerts.settings.shopPushBody':
+    'جب آپ کی دکان جواب دے یا کوئی پیشکش بھیجے تو اس فون پر اطلاع ملے۔',
+  'alerts.settings.shopPushEnable': 'دکان کے پیغامات آن کریں',
+  'alerts.settings.shopPushOn': '{shop} کے لیے آن ہیں۔',
+  'alerts.settings.shopPushBlocked':
+    'اس ایپ کے لیے اطلاعات بند ہیں۔ فون کی سیٹنگز سے آن کریں۔',
+  'alerts.settings.shopPushNoShop':
+    'پہلے چیٹ میں کسی دکان سے جڑیں۔ پھر اس کے پیغامات اس فون پر آ سکیں گے۔',
+  'alerts.settings.shopPushUnavailable':
+    'یہ بلڈ فون پر دکان کے پیغامات نہیں دکھا سکتا۔ پیغامات چیٹ میں پھر بھی آتے ہیں۔',
+  'alerts.settings.shopPushFailed': 'ابھی دکان کے پیغامات آن نہیں ہو سکے۔',
   'permission.phone': 'فون کی اطلاعات',
   'permission.phoneHint': 'دکان کا جواب اور کھیتی کے انتباہ ایپ بند ہونے پر بھی آ سکتے ہیں۔',
   'permission.phoneOn': 'اجازت ہے — جواب ایپ سے باہر بھی مل سکتا ہے۔',

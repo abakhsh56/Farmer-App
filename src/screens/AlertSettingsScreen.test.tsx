@@ -28,6 +28,19 @@ const state = vi.hoisted(() => {
     })),
     refresh: vi.fn(),
     prompt: vi.fn(),
+    /* The phone and the shop this screen reports on. */
+    native: true,
+    permission: 'granted' as 'granted' | 'denied' | 'prompt' | 'unsupported',
+    pushSupported: true,
+    credential: { token: 'shop-token', shopId: 'shop-1', shopName: 'Ali Traders' } as {
+      token: string;
+      shopId: string;
+      shopName: string;
+    } | null,
+    enableShopPush: vi.fn(async (_token: string) => ({
+      status: 'registered' as const,
+      platform: 'android' as const,
+    })),
   };
 });
 
@@ -46,6 +59,18 @@ vi.mock('@/intelligence/useAlertPreferences', () => ({
     save: state.save,
     refresh: state.refresh,
   }),
+}));
+vi.mock('@/shop/ShopApiProvider', () => ({
+  useShopApi: () => ({ credential: state.credential }),
+}));
+vi.mock('@/services/push', () => ({
+  pushSupported: () => state.pushSupported,
+  enableShopPush: (token: string) => state.enableShopPush(token),
+}));
+vi.mock('@/services/permissions', () => ({
+  notificationsSupported: () => state.native,
+  notificationStatus: async () => state.permission,
+  ensureNotifications: async () => ({ name: 'notifications', status: state.permission }),
 }));
 
 import { AlertSettingsScreen } from './AlertSettingsScreen';
@@ -72,16 +97,23 @@ describe('AlertSettingsScreen', () => {
     }));
     state.refresh = vi.fn();
     state.prompt = vi.fn();
+    state.native = true;
+    state.permission = 'granted';
+    state.pushSupported = true;
+    state.credential = { token: 'shop-token', shopId: 'shop-1', shopName: 'Ali Traders' };
+    state.enableShopPush = vi.fn(async (_token: string) => ({
+      status: 'registered' as const,
+      platform: 'android' as const,
+    }));
     toast.success.mockClear();
     toast.error.mockClear();
   });
 
-  it('shows in-app control, category choices and an honestly disabled push row', () => {
+  it('shows in-app control and category choices, and no fake push switch', () => {
     render(<AlertSettingsScreen onBack={() => {}} />);
 
     expect(screen.getByRole('switch', { name: 'alerts.settings.inApp' })).toBeChecked();
-    expect(screen.getByRole('switch', { name: 'alerts.settings.push' })).toBeDisabled();
-    expect(screen.getByText('alerts.settings.pushUnavailable')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'alerts.settings.push' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'alerts.settings.weather' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -137,5 +169,60 @@ describe('AlertSettingsScreen', () => {
     expect(screen.getByText('alerts.settings.signIn')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'profile.account.signIn' }));
     expect(state.prompt).toHaveBeenCalledWith('session.why.alerts');
+  });
+
+  describe('shop messages', () => {
+    it('says the build cannot show them, rather than that push is unconfigured', () => {
+      state.pushSupported = false;
+      render(<AlertSettingsScreen onBack={() => {}} />);
+
+      expect(screen.getByText('alerts.settings.shopPush')).toBeInTheDocument();
+      expect(screen.getByText('alerts.settings.shopPushUnavailable')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'alerts.settings.shopPushEnable' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('asks the farmer to connect a shop first', () => {
+      state.credential = null;
+      render(<AlertSettingsScreen onBack={() => {}} />);
+
+      expect(screen.getByText('alerts.settings.shopPushNoShop')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'alerts.settings.shopPushEnable' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('turns them on for the connected shop when the farmer presses the button', async () => {
+      const user = userEvent.setup();
+      state.permission = 'prompt';
+      render(<AlertSettingsScreen onBack={() => {}} />);
+
+      await user.click(
+        await screen.findByRole('button', { name: 'alerts.settings.shopPushEnable' }),
+      );
+
+      await waitFor(() => expect(state.enableShopPush).toHaveBeenCalledWith('shop-token'));
+      expect(await screen.findByText('alerts.settings.shopPushOn')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'alerts.settings.shopPushEnable' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('reports them as on when the phone already allows notifications', async () => {
+      render(<AlertSettingsScreen onBack={() => {}} />);
+
+      expect(await screen.findByText('alerts.settings.shopPushOn')).toBeInTheDocument();
+    });
+
+    it('sends the farmer to the phone settings when notifications are blocked', async () => {
+      state.permission = 'denied';
+      render(<AlertSettingsScreen onBack={() => {}} />);
+
+      expect(await screen.findByText('alerts.settings.shopPushBlocked')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'alerts.settings.shopPushEnable' }),
+      ).not.toBeInTheDocument();
+    });
   });
 });

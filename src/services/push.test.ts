@@ -29,7 +29,11 @@ const push = vi.hoisted(() => ({
 vi.mock('@capacitor/push-notifications', () => ({
   PushNotifications: {
     checkPermissions: async () => push.permission,
-    requestPermissions: async () => push.permission,
+    /* The system dialog, answered with Allow — which is what the press is for. */
+    requestPermissions: async () => {
+      push.permission = { receive: 'granted' };
+      return push.permission;
+    },
     createChannel: async (channel: { id: string }) => {
       push.channels.push(channel);
     },
@@ -77,6 +81,7 @@ vi.mock('./config', () => ({ serviceConfig: { supabase: { configured: false } } 
 vi.mock('./supabaseClient', () => ({ getSupabaseClient: async () => null }));
 
 import {
+  enableShopPush,
   onPushReceived,
   pushSupported,
   registerShopDevice,
@@ -150,6 +155,30 @@ describe('registering the phone with the shop', () => {
 
     expect(push.removed).toBe(2);
     expect(push.listeners.size).toBe(0);
+  });
+});
+
+describe('turning shop messages on from the settings screen', () => {
+  it('asks for the permission at the press, then registers the phone', async () => {
+    push.permission = { receive: 'prompt' };
+
+    await expect(enableShopPush('shop-token')).resolves.toEqual({
+      status: 'registered',
+      platform: 'android',
+    });
+    expect(shop.calls).toEqual([['shop-token', 'fcm-token-1', 'android']]);
+  });
+
+  it('reports a refusal instead of pretending it worked', async () => {
+    push.permission = { receive: 'denied' };
+
+    await expect(enableShopPush('shop-token')).resolves.toEqual({ status: 'denied' });
+    expect(shop.calls).toEqual([]);
+  });
+
+  it('does nothing for a phone with no shop connection', async () => {
+    await expect(enableShopPush('')).resolves.toEqual({ status: 'unavailable' });
+    expect(shop.calls).toEqual([]);
   });
 });
 

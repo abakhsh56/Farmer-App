@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BellOff, ChevronLeft, CloudSun, ShieldCheck } from 'lucide-react';
+import { BellOff, BellRing, ChevronLeft, CloudSun, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { EmptyState, ErrorState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
@@ -18,14 +18,25 @@ import {
   type PermissionStatus,
 } from '@/services/permissions';
 import { useOnline } from '@/services/persistence';
+import { enableShopPush, pushSupported } from '@/services/push';
 import { useSession } from '@/session/SessionProvider';
+import { useShopApi } from '@/shop/ShopApiProvider';
 
 /**
  * Alert settings, reached from the previously inert Notifications row in Profile.
  *
  * This is a settings screen, not an alert dashboard. It writes one explicit
- * preference object and says plainly that push delivery is unavailable in this
- * build. It does not request an OS notification permission it cannot honour.
+ * preference object, and it separates the two things a farmer can turn on:
+ *
+ *  · **Farm alerts** — weather, pest, disease and crop-stage notices, shown in the
+ *    app and, once the phone allows it, on the phone.
+ *  · **Shop messages** — a reply or an offer from the shop this phone is connected
+ *    to. That is the shop's own push, and it is on or off per phone.
+ *
+ * The second one used to be a switch that was always off and always disabled, under
+ * the sentence "push delivery is not connected in this build". That was true when it
+ * was written and wrong once the shop's push started working, so the row now reports
+ * the real state and offers the one action that changes it.
  */
 export function AlertSettingsScreen({ onBack }: { onBack: () => void }) {
   const { t } = useLocale();
@@ -67,6 +78,11 @@ export function AlertSettingsScreen({ onBack }: { onBack: () => void }) {
       return;
     }
     setFormError(null);
+    /*
+     * `push` stays false on purpose: it is the server's own alert push, which has no
+     * sender configured. The phone's shop messages are a different switch, on the
+     * shop's channel, and they are turned on below rather than written here.
+     */
     const saved = await preferences.save({
       inApp,
       push: false,
@@ -199,26 +215,7 @@ export function AlertSettingsScreen({ onBack }: { onBack: () => void }) {
 
           <PhoneNotificationsSection />
 
-          <section className="mt-4 rounded-md border border-border bg-card p-4">
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <p className="text-body font-medium">{t('alerts.settings.push')}</p>
-                <p className="mt-1 text-body-sm leading-relaxed text-muted-foreground">
-                  {t('alerts.settings.pushUnavailable')}
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={preferences.preferences.push}
-                aria-label={t('alerts.settings.push')}
-                disabled
-                className="relative mt-0.5 h-7 w-12 shrink-0 rounded-full border border-border bg-muted opacity-50"
-              >
-                <span className="absolute start-0.5 top-0.5 size-5 rounded-full bg-card shadow-sm" aria-hidden />
-              </button>
-            </div>
-          </section>
+          <ShopMessagesSection />
 
           <div className="mt-4 flex items-start gap-2 rounded-md bg-muted p-3.5">
             <ShieldCheck className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
@@ -341,6 +338,91 @@ function PhoneNotificationsSection() {
           onClick={() => void allow()}
         >
           {asking ? t('permission.asking') : t('permission.allow')}
+        </Button>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * Shop messages on this phone.
+ *
+ * It says what it controls — a reply or an offer from the shop this phone is
+ * connected to — and it reports the one thing that decides whether it can work:
+ * the phone's permission, and whether a shop is connected at all. The button is
+ * the same registration the app runs on launch, so pressing it is not a second
+ * path that could drift from the first.
+ */
+function ShopMessagesSection() {
+  const { t } = useLocale();
+  const shop = useShopApi();
+  const supported = pushSupported();
+  const token = shop.credential?.token ?? null;
+  const shopName = shop.credential?.shopName ?? null;
+
+  const [permission, setPermission] = useState<PermissionStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<'on' | 'denied' | 'failed' | null>(null);
+
+  useEffect(() => {
+    if (!supported) return;
+    let cancelled = false;
+    void notificationStatus().then((next) => {
+      if (!cancelled) setPermission(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [supported]);
+
+  const on = outcome === 'on' || (permission === 'granted' && token !== null);
+  const blocked = outcome === 'denied' || permission === 'denied';
+
+  const body = !supported
+    ? t('alerts.settings.shopPushUnavailable')
+    : !token
+      ? t('alerts.settings.shopPushNoShop')
+      : on
+        ? t('alerts.settings.shopPushOn', { shop: shopName ?? t('chat.shopFallback') })
+        : blocked
+          ? t('alerts.settings.shopPushBlocked')
+          : t('alerts.settings.shopPushBody');
+
+  const enable = async () => {
+    if (!token) return;
+    setBusy(true);
+    const result = await enableShopPush(token);
+    setBusy(false);
+    if (result.status === 'registered') setOutcome('on');
+    else if (result.status === 'denied') setOutcome('denied');
+    else if (result.status === 'unavailable') setOutcome('failed');
+  };
+
+  return (
+    <section className="mt-4 rounded-md border border-border bg-card p-4">
+      <div className="flex items-start gap-2">
+        <span className="grid size-8 shrink-0 place-items-center rounded-full bg-brand-soft">
+          <BellRing className="size-4 text-brand" aria-hidden />
+        </span>
+        <div className="min-w-0">
+          <p className="text-body font-medium">{t('alerts.settings.shopPush')}</p>
+          <p className="mt-1 text-body-sm leading-relaxed text-muted-foreground">{body}</p>
+          {outcome === 'failed' ? (
+            <p role="alert" className="mt-1 text-body-sm text-red-700 dark:text-red-100">
+              {t('alerts.settings.shopPushFailed')}
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      {supported && token && !on && !blocked ? (
+        <Button
+          type="button"
+          className="mt-3 h-10 w-full rounded-full"
+          disabled={busy}
+          onClick={() => void enable()}
+        >
+          {busy ? t('permission.asking') : t('alerts.settings.shopPushEnable')}
         </Button>
       ) : null}
     </section>
