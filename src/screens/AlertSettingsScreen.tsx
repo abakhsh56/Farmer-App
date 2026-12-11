@@ -18,7 +18,7 @@ import {
   type PermissionStatus,
 } from '@/services/permissions';
 import { useOnline } from '@/services/persistence';
-import { enableShopPush, pushSupported } from '@/services/push';
+import { enableShopPush, pushSupported, registerShopDevice } from '@/services/push';
 import { useSession } from '@/session/SessionProvider';
 import { useShopApi } from '@/shop/ShopApiProvider';
 
@@ -348,10 +348,16 @@ function PhoneNotificationsSection() {
  * Shop messages on this phone.
  *
  * It says what it controls — a reply or an offer from the shop this phone is
- * connected to — and it reports the one thing that decides whether it can work:
- * the phone's permission, and whether a shop is connected at all. The button is
- * the same registration the app runs on launch, so pressing it is not a second
- * path that could drift from the first.
+ * connected to — and it reports what actually happened, not what was allowed:
+ *
+ *  · **On** only after the shop accepted this phone's token. A granted phone
+ *    permission is not the same thing: the registration can still fail because
+ *    the phone is offline or the shop did not answer, and the row used to say "On"
+ *    the moment the permission existed.
+ *  · **Could not turn on** with a retry, when the registration failed.
+ *
+ * Opening the screen re-runs the same registration the app runs on launch, so the
+ * answer is this phone's real state rather than a remembered one.
  */
 function ShopMessagesSection() {
   const { t } = useLocale();
@@ -361,41 +367,61 @@ function ShopMessagesSection() {
   const shopName = shop.credential?.shopName ?? null;
 
   const [permission, setPermission] = useState<PermissionStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [outcome, setOutcome] = useState<'on' | 'denied' | 'failed' | null>(null);
+  const [registration, setRegistration] = useState<'idle' | 'checking' | 'on' | 'failed'>(
+    'idle',
+  );
 
   useEffect(() => {
-    if (!supported) return;
+    if (!supported || !token) return;
     let cancelled = false;
-    void notificationStatus().then((next) => {
-      if (!cancelled) setPermission(next);
-    });
+
+    void (async () => {
+      const next = await notificationStatus();
+      if (cancelled) return;
+      setPermission(next);
+      if (next !== 'granted') return;
+
+      setRegistration('checking');
+      const registered = await registerShopDevice(token);
+      if (!cancelled) setRegistration(registered ? 'on' : 'failed');
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, [supported]);
+  }, [supported, token]);
 
-  const on = outcome === 'on' || (permission === 'granted' && token !== null);
-  const blocked = outcome === 'denied' || permission === 'denied';
+  const blocked = permission === 'denied';
+  const on = registration === 'on';
+  const failed = registration === 'failed';
+  const checking = registration === 'checking';
 
   const body = !supported
     ? t('alerts.settings.shopPushUnavailable')
     : !token
       ? t('alerts.settings.shopPushNoShop')
-      : on
-        ? t('alerts.settings.shopPushOn', { shop: shopName ?? t('chat.shopFallback') })
-        : blocked
-          ? t('alerts.settings.shopPushBlocked')
-          : t('alerts.settings.shopPushBody');
+      : blocked
+        ? t('alerts.settings.shopPushBlocked')
+        : on
+          ? t('alerts.settings.shopPushOn', { shop: shopName ?? t('chat.shopFallback') })
+          : failed
+            ? t('alerts.settings.shopPushFailed')
+            : t('alerts.settings.shopPushBody');
 
   const enable = async () => {
     if (!token) return;
-    setBusy(true);
+    setRegistration('checking');
     const result = await enableShopPush(token);
-    setBusy(false);
-    if (result.status === 'registered') setOutcome('on');
-    else if (result.status === 'denied') setOutcome('denied');
-    else if (result.status === 'unavailable') setOutcome('failed');
+    if (result.status === 'registered') {
+      setRegistration('on');
+      return;
+    }
+    if (result.status === 'denied') {
+      setPermission('denied');
+      setRegistration('idle');
+      return;
+    }
+    setRegistration('failed');
   };
 
   return (
@@ -407,22 +433,16 @@ function ShopMessagesSection() {
         <div className="min-w-0">
           <p className="text-body font-medium">{t('alerts.settings.shopPush')}</p>
           <p className="mt-1 text-body-sm leading-relaxed text-muted-foreground">{body}</p>
-          {outcome === 'failed' ? (
-            <p role="alert" className="mt-1 text-body-sm text-red-700 dark:text-red-100">
-              {t('alerts.settings.shopPushFailed')}
-            </p>
-          ) : null}
         </div>
       </div>
 
-      {supported && token && !on && !blocked ? (
+      {supported && token && !on && !blocked && !checking ? (
         <Button
           type="button"
           className="mt-3 h-10 w-full rounded-full"
-          disabled={busy}
           onClick={() => void enable()}
         >
-          {busy ? t('permission.asking') : t('alerts.settings.shopPushEnable')}
+          {failed ? t('alerts.settings.shopPushRetry') : t('alerts.settings.shopPushEnable')}
         </Button>
       ) : null}
     </section>

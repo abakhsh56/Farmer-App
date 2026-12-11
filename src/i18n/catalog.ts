@@ -1473,7 +1473,9 @@ export const en = {
     'Connect to a shop in Chat first. Then its messages can reach this phone.',
   'alerts.settings.shopPushUnavailable':
     'This build cannot show shop messages on the phone. Messages still arrive in Chat.',
-  'alerts.settings.shopPushFailed': 'Shop messages could not be turned on just now.',
+  'alerts.settings.shopPushFailed':
+    'Shop messages could not be turned on just now. The phone is not registered with the shop yet.',
+  'alerts.settings.shopPushRetry': 'Try again',
   'permission.phone': 'Phone notifications',
   'permission.phoneHint': 'A dealer’s reply and farm alerts can reach you when the app is closed.',
   'permission.phoneOn': 'Allowed — replies can reach you outside the app.',
@@ -3295,7 +3297,9 @@ const urBase = {
     'پہلے چیٹ میں کسی دکان سے جڑیں۔ پھر اس کے پیغامات اس فون پر آ سکیں گے۔',
   'alerts.settings.shopPushUnavailable':
     'یہ بلڈ فون پر دکان کے پیغامات نہیں دکھا سکتا۔ پیغامات چیٹ میں پھر بھی آتے ہیں۔',
-  'alerts.settings.shopPushFailed': 'ابھی دکان کے پیغامات آن نہیں ہو سکے۔',
+  'alerts.settings.shopPushFailed':
+    'ابھی دکان کے پیغامات آن نہیں ہو سکے۔ یہ فون ابھی دکان کے ساتھ رجسٹر نہیں ہوا۔',
+  'alerts.settings.shopPushRetry': 'دوبارہ کوشش کریں',
   'permission.phone': 'فون کی اطلاعات',
   'permission.phoneHint': 'دکان کا جواب اور کھیتی کے انتباہ ایپ بند ہونے پر بھی آ سکتے ہیں۔',
   'permission.phoneOn': 'اجازت ہے — جواب ایپ سے باہر بھی مل سکتا ہے۔',

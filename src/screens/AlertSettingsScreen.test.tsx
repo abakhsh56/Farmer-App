@@ -41,6 +41,8 @@ const state = vi.hoisted(() => {
       status: 'registered' as const,
       platform: 'android' as const,
     })),
+    registerOk: true,
+    registerShopDevice: vi.fn(async (_token: string) => state.registerOk),
   };
 });
 
@@ -66,6 +68,7 @@ vi.mock('@/shop/ShopApiProvider', () => ({
 vi.mock('@/services/push', () => ({
   pushSupported: () => state.pushSupported,
   enableShopPush: (token: string) => state.enableShopPush(token),
+  registerShopDevice: (token: string) => state.registerShopDevice(token),
 }));
 vi.mock('@/services/permissions', () => ({
   notificationsSupported: () => state.native,
@@ -105,6 +108,8 @@ describe('AlertSettingsScreen', () => {
       status: 'registered' as const,
       platform: 'android' as const,
     }));
+    state.registerOk = true;
+    state.registerShopDevice = vi.fn(async (_token: string) => state.registerOk);
     toast.success.mockClear();
     toast.error.mockClear();
   });
@@ -209,9 +214,24 @@ describe('AlertSettingsScreen', () => {
       ).not.toBeInTheDocument();
     });
 
-    it('reports them as on when the phone already allows notifications', async () => {
+    it('reports them as on only after the shop accepted this phone', async () => {
       render(<AlertSettingsScreen onBack={() => {}} />);
 
+      expect(await screen.findByText('alerts.settings.shopPushOn')).toBeInTheDocument();
+      expect(state.registerShopDevice).toHaveBeenCalledWith('shop-token');
+    });
+
+    it('does not say on when the registration failed, and offers a retry', async () => {
+      const user = userEvent.setup();
+      state.registerOk = false;
+      render(<AlertSettingsScreen onBack={() => {}} />);
+
+      expect(await screen.findByText('alerts.settings.shopPushFailed')).toBeInTheDocument();
+      expect(screen.queryByText('alerts.settings.shopPushOn')).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'alerts.settings.shopPushRetry' }));
+
+      await waitFor(() => expect(state.enableShopPush).toHaveBeenCalledWith('shop-token'));
       expect(await screen.findByText('alerts.settings.shopPushOn')).toBeInTheDocument();
     });
 
