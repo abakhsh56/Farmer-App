@@ -172,9 +172,43 @@ Deno.serve(async (request) => {
         message: {
           token: device.token,
           notification: { title: payload.title, body: payload.body ?? '' },
-          data: payload.data ?? {},
-          android: { priority: 'HIGH' },
-          apns: { headers: { 'apns-priority': '10' } },
+          /*
+           * A route on every message, so a tap is never a question.
+           *
+           * The shop's own `data.route` wins when it sends one; the default is what
+           * the farmer app uses for "open the conversation", which is the only
+           * screen a shop's push leads to today.
+           */
+          data: { route: '/', ...(payload.data ?? {}) },
+          android: {
+            priority: 'HIGH',
+            /*
+             * Name the channel and the icon, both created on the app side.
+             *
+             * Without `channel_id` the notification lands on Android's
+             * "Miscellaneous" channel: a different switch in the phone's settings
+             * from the one the owner turned on, and a different importance, so a
+             * message the owner asked for arrived quietly. Without `icon` it wears
+             * the launcher icon, which Android draws as a grey square. `sound: 'default'`
+             * is not decoration either — it is what makes the channel audible.
+             */
+            notification: {
+              channel_id: 'agrishop',
+              icon: 'ic_stat_agrishop',
+              sound: 'default',
+              /*
+               * The tap is an intent, not a plugin event: this is what opens the
+               * conversation when the app was closed, which the plugin cannot
+               * report on a cold start. `agrishop://chat` is recognised by
+               * `isShopChatLink` in the app.
+               */
+              click_action: 'agrishop://chat',
+            },
+          },
+          apns: {
+            headers: { 'apns-priority': '10' },
+            payload: { aps: { sound: 'default' } },
+          },
         },
       }),
     });

@@ -40,10 +40,10 @@ export type PushRegistration =
  * staging APK crash-looped the moment a farmer connected to a shop, because a shop
  * credential is what starts registration.
  *
- * So the plugin is not called at all in a build without Firebase config. The APK
- * build sets `VITE_PUSH_ENABLED=1` once the file is present; until then, a phone
- * without push reads the app, which is the documented fallback rather than a
- * crash.
+ * So the plugin is not called at all in a build without Firebase config. The build
+ * sets `VITE_PUSH_ENABLED=1` from Firebase's own client file, per application id
+ * (`scripts/lib/push-config.mjs`), so the production install pushes and the dev and
+ * staging installs — which have no client — read the app instead of crashing.
  */
 function pushConfigured(): boolean {
   return import.meta.env.VITE_PUSH_ENABLED === '1';
@@ -54,12 +54,6 @@ export function pushSupported(): boolean {
   return Capacitor.isNativePlatform() && pushConfigured();
 }
 
-/**
- * Registers this phone and hands the token to the server.
- *
- * The token is stored through `register_push_token`, which is idempotent on the
- * token itself — launching the app again must not double every notification.
- */
 /**
  * The notification channel, created before the first push arrives.
  *
@@ -98,15 +92,137 @@ export async function ensureShopChannel(): Promise<void> {
 async function deviceToken(
   PushNotifications: typeof import('@capacitor/push-notifications').PushNotifications,
 ): Promise<string | null> {
-  return new Promise<string | null>((resolve) => {
-    const settle = (value: string | null) => resolve(value);
-
-    void PushNotifications.addListener('registration', (value) => settle(value.value));
-    void PushNotifications.addListener('registrationError', () => settle(null));
-    void PushNotifications.register();
-
-    setTimeout(() => settle(null), 10_000);
+  let settle: (value: string | null) => void = () => undefined;
+  const answer = new Promise<string | null>((resolve) => {
+    settle = resolve;
   });
+
+  let done = false;
+
+  /*
+   * One answer, and the listeners leave with it. They used to stay attached, so a
+   * second registration answered the first promise too, and a rotated token could be
+   * handed to a call nobody was waiting on.
+   */
+  async function finish(value: string | null) {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    await registration.remove();
+    await failure.remove();
+    settle(value);
+  }
+
+  const registration = await PushNotifications.addListener('registration', (value) =>
+    void finish(value.value),
+  );
+  const failure = await PushNotifications.addListener('registrationError', () =>
+    void finish(null),
+  );
+
+  const timer = setTimeout(() => void finish(null), 10_000);
+
+  try {
+    await PushNotifications.register();
+  } catch {
+    await finish(null);
+  }
+
+  return answer;
+}
+
+/**
+ * A push the platform handed to the app instead of to the shade.
+ *
+ * Android only draws a notification payload itself while the app is *backgrounded*.
+ * With the app open the FCM message reaches the plugin and stops there, so a farmer
+ * reading the chat never learned the shop had replied — the moment the notification
+ * matters most. `useShopPush` passes these to `showShopNotification`.
+ */
+export type PushMessage = {
+  title: string;
+  body: string;
+  data: Record<string, unknown>;
+};
+
+/** A stable, positive 31-bit id: both notification plugins reject anything else. */
+function numericId(value: string): number {
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) | 0;
+  }
+  return Math.max(1, Math.abs(hash) % 2_000_000_000);
+}
+
+/**
+ * Draws a push that arrived while the app was open, on the shop's channel.
+ *
+ * Never asks for permission: a push could only arrive if it had already been
+ * granted, and a prompt here would appear for a notification the farmer is already
+ * looking at. A refusal is silence, not an error.
+ */
+export async function showShopNotification(
+  title: string,
+  body: string,
+  data: Record<string, unknown> = {},
+): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+
+  try {
+    const { LocalNotifications } = await import('@capacitor/local-notifications');
+    const permission = await LocalNotifications.checkPermissions();
+    if (permission.display !== 'granted') return false;
+
+    await ensureShopChannel();
+
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: numericId(`${title}|${body}|${Date.now()}`),
+          title: title || 'Farmer',
+          body,
+          channelId: SHOP_CHANNEL_ID,
+          extra: data,
+        },
+      ],
+    });
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pushes that reach the app while it is open.
+ *
+ * `onPushTap` answers a press after the fact; this answers the arrival itself,
+ * which the platform does not draw in the foreground.
+ */
+export async function onPushReceived(
+  handler: (message: PushMessage) => void,
+): Promise<() => void> {
+  if (!pushConfigured()) return () => undefined;
+  try {
+    const { PushNotifications } = await import('@capacitor/push-notifications');
+
+    const listener = await PushNotifications.addListener(
+      'pushNotificationReceived',
+      (notification) => {
+        handler({
+          title: notification.title ?? '',
+          body: notification.body ?? '',
+          data: (notification.data ?? {}) as Record<string, unknown>,
+        });
+      },
+    );
+
+    return () => {
+      void listener.remove();
+    };
+  } catch {
+    return () => undefined;
+  }
 }
 
 /**

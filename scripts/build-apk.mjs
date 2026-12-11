@@ -25,6 +25,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, copyFileSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { pushEnabledFor } from './lib/push-config.mjs';
 
 const ROOT = resolve(process.cwd());
 const ANDROID_DIR = join(ROOT, 'android');
@@ -284,6 +285,12 @@ function runWebBuild() {
     ...env,
     VITE_APP_ENV: flavor,
     VITE_OTA_BASE: `${otaReleasesBase(flavor)}/${selection.ota}`,
+    /*
+     * Push is on for exactly the flavour Firebase has a client for. The comment in
+     * `src/services/push.ts` has claimed this since the staging crash-loop, but
+     * nothing set the flag, so even the production APK never registered a device.
+     */
+    VITE_PUSH_ENABLED: pushEnabledFor(flavor, ROOT),
     ...remoteEndpointOverrides(flavor),
   };
 
