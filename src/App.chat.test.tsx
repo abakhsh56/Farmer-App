@@ -206,8 +206,8 @@ describe('chat', () => {
     );
     await userEvent.click(screen.getAllByRole('button', { name: 'Join' })[1]!);
     expect(await screen.findByText('54 members')).toBeInTheDocument();
-    /* The bar, and the assistant in it, leaves with the list: a room is an inner
-       screen, and the assistant is a destination of the tabs only. */
+    /* The bar leaves with the list: a room is an inner screen, so neither the
+       bar nor the floating assistant is in it. */
     expect(screen.queryByRole('navigation', { name: 'Main' })).not.toBeInTheDocument();
 
     /* The name in the header is the door to the room's page. */

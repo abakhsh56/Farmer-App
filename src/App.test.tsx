@@ -123,7 +123,7 @@ describe('App', () => {
    * invisible to a unit test and obvious to a user, so the six items are asserted
    * by name — including that "Me" is not among them.
    */
-  it('offers Home, Shop, Cart, Chat, Community and the assistant in the bottom bar', () => {
+  it('offers Home, Shop, Cart, Chat and Community in the bottom bar', () => {
     render(<App />);
 
     const nav = screen.getByRole('navigation', { name: 'Main' });
@@ -131,8 +131,8 @@ describe('App', () => {
       (button) => button.textContent?.trim() || button.getAttribute('aria-label'),
     );
 
-    /* The basket took the middle slot; the assistant is the last item. */
-    expect(labels).toEqual(['Home', 'Shop', 'Cart', 'Chat', 'Community', 'Assistant']);
+    /* The basket took the middle slot; the assistant floats on the right. */
+    expect(labels).toEqual(['Home', 'Shop', 'Cart', 'Chat', 'Community']);
     expect(screen.queryByRole('button', { name: 'Me' })).not.toBeInTheDocument();
   });
 
@@ -476,16 +476,17 @@ describe('assistant', () => {
   };
 
   /**
-   * A destination in the bar, not a circle over it. The allowance, which used to
-   * be a line of small print under the title, is a control that explains the rule
-   * behind the number instead of leaving "97 of 100" to be guessed at.
+   * A conversation, not a tab. The assistant floats over the tabs, opening it
+   * hides the bar, and the back button is the way out — and the allowance, which
+   * used to be a line of small print under the title, is now a control that
+   * explains the rule behind the number instead of leaving "97 of 100" to be
+   * guessed at.
    */
-  it('is a bottom bar item, explains the credits, and is left by the bar alone', async () => {
+  it('takes the whole screen, explains the credits, and goes back to its tab', async () => {
     render(<App />);
     await openAssistant();
 
-    /* The bar stays: the assistant is one of its destinations. */
-    expect(screen.getByRole('navigation', { name: 'Main' })).toBeInTheDocument();
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'AI credits today' }));
     expect(
@@ -493,11 +494,8 @@ describe('assistant', () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/Allowance returns after/)).toBeInTheDocument();
 
-    /* One way out: the bar. A Back arrow would be a second, confusing exit. */
-    expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Home' }));
-    expect(await screen.findByText(/Welcome back/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByRole('navigation', {}, READY)).toBeInTheDocument();
   });
 
   /**
