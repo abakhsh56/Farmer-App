@@ -14,9 +14,11 @@ import {
  * bundle because a worker from the previous build answered first.
  */
 describe('the service worker and the installed app', () => {
-  it('runs no worker in the native shell and keeps one in the browser', () => {
-    expect(shouldUseServiceWorker(true)).toBe(false);
-    expect(shouldUseServiceWorker(false)).toBe(true);
+  it('runs no worker in the native shell and keeps one in a built browser', () => {
+    expect(shouldUseServiceWorker(true, false)).toBe(false);
+    expect(shouldUseServiceWorker(false, false)).toBe(true);
+    // A dev server has no `/sw.js` to register; asking for one logs a MIME error.
+    expect(shouldUseServiceWorker(false, true)).toBe(false);
   });
 
   it('reloads only when the page was already controlled', () => {

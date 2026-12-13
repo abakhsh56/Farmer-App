@@ -24,9 +24,18 @@
 
 import { Capacitor } from '@capacitor/core';
 
-/** Whether this platform should run a service worker at all. */
-export function shouldUseServiceWorker(native: boolean): boolean {
-  return !native;
+/**
+ * Whether this platform should run a service worker at all.
+ *
+ * The native shell is excluded for the reason above. A dev server is excluded
+ * too, and for a smaller but louder one: Workbox writes `sw.js` at build time, so
+ * `vite dev` has no such file and answers the request with `index.html`. The
+ * browser then refuses the worker with "The script has an unsupported MIME type
+ * ('text/html')" on every load. Dev takes the "not wanted" branch instead, which
+ * also clears a worker a built site left on the same origin.
+ */
+export function shouldUseServiceWorker(native: boolean, dev = import.meta.env.DEV): boolean {
+  return !native && !dev;
 }
 
 /**
@@ -103,7 +112,7 @@ export async function startServiceWorker(): Promise<void> {
   const native = Capacitor.isNativePlatform();
 
   try {
-    if (!shouldUseServiceWorker(native)) {
+    if (!shouldUseServiceWorker(native, import.meta.env.DEV)) {
       await clearWorkerState();
       return;
     }
