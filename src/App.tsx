@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { CartProvider, useCart } from '@/cart/CartProvider';
 import { CartScreen } from '@/cart/CartScreen';
 import { AppTabBar, type TabKey } from '@/components/AppTabBar';
+import { Sparkles } from 'lucide-react';
 import { ImagePreviewProvider } from '@/components/ImageViewer';
 import { onNotificationScreen } from '@/lib/notificationScreen';
 import { Toaster } from '@/components/ui/sonner';
@@ -757,7 +758,7 @@ function Shell() {
           />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'assistant' ? (
-          <AssistantScreen />
+          <AssistantScreen onBack={() => setTab('home')} />
         ) : null}
         {view === 'tabs' && detail === null && tab === 'chat' ? (
           <ChatScreen
@@ -771,6 +772,19 @@ function Shell() {
         ) : null}
         {view === 'tabs' && detail === null && tab === 'community' ? <CommunityScreen /> : null}
       </main>
+
+      {/* The assistant, floating over every tab on the right, where the cart
+          used to sit. It is not a tab any more, so it keeps its own place. */}
+      {view === 'tabs' && detail === null && tab !== 'assistant' ? (
+        <button
+          type="button"
+          aria-label={t('nav.assistant')}
+          onClick={() => setTab('assistant')}
+          className="absolute bottom-20 end-4 z-30 grid size-14 place-items-center rounded-full bg-brand text-brand-foreground shadow-[0_10px_24px_-8px_rgba(23,22,18,0.55)] ring-4 ring-background motion-safe:transition-transform motion-safe:active:scale-95"
+        >
+          <Sparkles className="size-6" aria-hidden />
+        </button>
+      ) : null}
 
       {/* A downloaded update waits here until the farmer says yes: see
           `AppUpdateNotice` and `services/liveUpdate.ts`. */}
@@ -787,20 +801,18 @@ function Shell() {
         }}
       />
 
-      {/*
-        The assistant is an item in this bar, the same as the other destinations,
-        so it leaves with the bar on every inner screen: a conversation with a
-        shop or a room, a room's details, a pushed page. Back on the assistant's
-        own header still returns to Home.
-      */}
-      {/* An open conversation takes the whole screen: a bar under a composer is a
-          form, and a conversation with a shop is somewhere the farmer goes to
-          write, not somewhere to switch tabs. */}
+      {/* The assistant takes the whole screen: a conversation with a tab bar
+          under the composer reads as a form. Its own Back button returns to
+          Home, so nothing needs the bar to be escapable. */}
+      {/* An open conversation takes the whole screen too: a bar under a composer
+          is a form, and a conversation with a shop is somewhere the farmer goes
+          to write, not somewhere to switch tabs. */}
       {/* The bar stays under the cart too: opening the basket is a place in the
           app, not a modal over it, so the farmer can leave it the same way they
           left any other page. */}
       {(view === 'tabs' || view === 'cart') &&
       detail === null &&
+      tab !== 'assistant' &&
       !(tab === 'chat' && (chat.openThreadKey !== null || chat.openGroupId !== null)) ? (
         <AppTabBar
           value={tab}

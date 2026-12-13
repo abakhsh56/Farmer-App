@@ -101,10 +101,10 @@ channel, where anyone may follow.
   room**, because there is nobody else to hand it to. Both ask once before they act.
 - A joined room knows a number and no names, and the page says so instead of
   inventing a member list.
-- **The assistant is an item in the bottom bar**, the last one, not a circle
-  floating over the tabs. It leaves with the bar on every inner screen — a shop
-  conversation, a room, a room's details, a pushed page — because those screens
-  already have a Back button and a composer.
+- **The assistant is a circle floating over the tabs**, on the right, not an item
+  in the bar. It leaves with the bar on every inner screen — a shop conversation,
+  a room, a room's details, a pushed page — because those screens already have a
+  Back button and a composer.
 - **Leaving a room deletes the messages you wrote in it.** The confirm says so
   before the second press; the room then returns to the join list.
 

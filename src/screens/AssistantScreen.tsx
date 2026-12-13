@@ -1,6 +1,7 @@
 import {
   Camera,
   ChevronDown,
+  ChevronLeft,
   RotateCcw,
   Send,
   Sparkles,
@@ -71,9 +72,9 @@ import {
  * Three pieces of layout are product decisions rather than styling:
  *
  *  · **The header and the composer do not scroll.** The thread is the only thing
- *    that moves, so the question box is always under the thumb, and the way out is
- *    the Assistant item in the bar below, which stays put. A chat whose composer
- *    can be scrolled away is a chat that feels like a form.
+ *    that moves, so the question box is always under the thumb and the way out of
+ *    the conversation is always at the top. A chat whose composer can be scrolled
+ *    away is a chat that feels like a form.
  *
  *  · **The thread is saved as a document.** It goes through the same
  *    `usePersistentDocument` route as every other store, so a question survives a
@@ -94,13 +95,18 @@ import {
 /** What the screen keeps for a live turn, and cannot reconstruct after a reload. */
 type Live = { kind: 'reply'; reply: AgentReply } | { kind: 'local'; verdict: Verdict };
 
+/**
+ * `onBack` rather than a tab change: this screen is opened *from* a tab and hides
+ * the tab bar while it is up, so the way out has to be a named destination and not
+ * the absence of one.
+ */
 /** The words the speaker reads for one answer: the Urdu half, or the whole reply. */
 function spokenAnswer(turn: { text: string; detail?: string }): string {
   const combined = [turn.text, turn.detail].filter(Boolean).join('. ');
   return /english\s*:/i.test(turn.text) ? urduHalf(turn.text) : combined;
 }
 
-export function AssistantScreen() {
+export function AssistantScreen({ onBack }: { onBack: () => void }) {
   const { t, locale } = useLocale();
   const credits = useAiCredits();
   const services = useServices();
@@ -743,6 +749,14 @@ export function AssistantScreen() {
     <div className="flex h-full flex-col">
       {/* ── header: fixed to the top of the screen, never scrolled away ─────── */}
       <header className="flex items-center gap-2 border-b border-border bg-background px-3 py-2.5">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label={t('common.back')}
+          className="-ms-1 grid size-9 shrink-0 place-items-center rounded-full bg-background/80 text-foreground backdrop-blur"
+        >
+          <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
+        </button>
         <span className="grid size-9 shrink-0 place-items-center rounded-full bg-surface-inverted">
           <Sparkles className="size-4 text-brand" aria-hidden />
         </span>

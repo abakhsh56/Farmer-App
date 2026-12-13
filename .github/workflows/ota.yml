@@ -16,6 +16,17 @@
 #
 # The three APKs embed the same five values at build time; this workflow only
 # replaces the web layer, so a plugin or permission change still needs a new APK.
+#
+# Only the canonical repository publishes. Every push reaches both
+# `abakhsh56/Farmer-App` and its mirror `abakhsh565/Farmer-App`, so both used to
+# run this job — and both write the same release in the canonical repository. On
+# 2026-12-13 the staging push produced two runs of this job: the canonical one
+# uploaded `bundle.zip` and `latest.json`, and the mirror run, a second or two
+# later, tried to delete those same assets to replace them. Its token is a
+# different integration, so GitHub refused with "HTTP 403: Resource not
+# accessible by integration" and the mirror run failed after the channel had
+# already moved. The mirror builds nothing to publish, so it now skips this job
+# instead of racing the repository that owns the channel.
 
 name: OTA bundle
 
@@ -33,6 +44,10 @@ concurrency:
 
 jobs:
   publish:
+    # One publisher, one release. The mirror repository receives the same push and
+    # must not write the canonical repository's assets: its workflow token cannot
+    # delete an asset the other run just created, which is the 403 above.
+    if: github.repository == 'abakhsh56/Farmer-App'
     runs-on: ubuntu-latest
     env:
       VITE_ANALYTICS_KEY: ${{ secrets.VITE_ANALYTICS_KEY }}
