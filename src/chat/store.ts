@@ -18,11 +18,14 @@
  */
 
 import { THREAD_META, type ChatMessage, type Threads } from '@/data/chat';
+import { createGroupsState, reviveGroupList, type ChatGroup } from './groups';
 
 export type ChatState = {
   threads: Threads;
   /** Messages waiting to be read, per thread. Cleared by opening the thread. */
   unread: Record<string, number>;
+  /** Groups, communities and broadcasts the farmer made on this phone. */
+  groups: ChatGroup[];
 };
 
 /**
@@ -36,7 +39,7 @@ export type ChatState = {
  * a dealer, and not before. The empty state is the honest first launch.
  */
 export function createState(): ChatState {
-  return { threads: {}, unread: {} };
+  return { threads: {}, unread: {}, ...createGroupsState() };
 }
 
 export function messagesIn(state: ChatState, dealerId: string): ChatMessage[] {
@@ -134,12 +137,13 @@ export function sendMessage(
 
 // ── what survives a reload ──────────────────────────────────────────────────
 
-export const CHAT_STORAGE_VERSION = 1;
+export const CHAT_STORAGE_VERSION = 2;
 
 type Persisted = {
   version: number;
   threads: Threads;
   unread: Record<string, number>;
+  groups: ChatGroup[];
 };
 
 export function serialise(state: ChatState): string {
@@ -147,6 +151,7 @@ export function serialise(state: ChatState): string {
     version: CHAT_STORAGE_VERSION,
     threads: state.threads,
     unread: state.unread,
+    groups: state.groups,
   };
   return JSON.stringify(payload);
 }
@@ -189,7 +194,12 @@ export function hydrate(raw: string | null): ChatState | null {
 
   if (!parsed || typeof parsed !== 'object') return null;
   const payload = parsed as Partial<Persisted>;
-  if (payload.version !== CHAT_STORAGE_VERSION) return null;
+  /*
+   * Version 1 was the conversations before groups. It is read, not refused: a
+   * farmer's history is not worth losing to a schema change that only adds a
+   * list of groups, and that list is simply empty for a document without one.
+   */
+  if (payload.version !== 1 && payload.version !== CHAT_STORAGE_VERSION) return null;
   if (!payload.threads || typeof payload.threads !== 'object') return null;
 
   const threads: Threads = {};
@@ -206,5 +216,13 @@ export function hydrate(raw: string | null): ChatState | null {
     unread[dealerId] = count;
   }
 
-  return { threads, unread };
+  /*
+   * A group list that does not parse is a group whose member or message was
+   * dropped, so it is refused the same way a bad thread is — this document falls
+   * back rather than showing half a conversation.
+   */
+  const groups = payload.groups === undefined ? [] : reviveGroupList(payload.groups);
+  if (groups === null) return null;
+
+  return { threads, unread, groups };
 }

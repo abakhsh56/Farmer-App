@@ -15,6 +15,22 @@ import {
   unreadTotal,
   type ChatState,
 } from './store';
+import {
+  addGroup,
+  groupById,
+  joinRoom as joinRoomIn,
+  removeGroup as removeGroupIn,
+  openRooms,
+  PUBLIC_ROOMS,
+  sendGroupMessage,
+  sortedGroups,
+  ME,
+  type ChatGroup,
+  type GroupInput,
+  type GroupMember,
+  type GroupKind,
+  type PublicRoom,
+} from './groups';
 
 /**
  * The farmer's conversations.
@@ -78,6 +94,28 @@ type ChatValue = {
   openThread: (dealerId: string) => void;
   closeThread: () => void;
   send: (dealerId: string, text: string) => boolean;
+  /** Groups, communities and broadcasts, newest activity first. */
+  groups: ChatGroup[];
+  /** The group whose thread is open, if any. */
+  openGroupId: string | null;
+  openGroup: ChatGroup | undefined;
+  /** Open a group, and close any shop conversation behind it. */
+  openGroupThread: (groupId: string) => void;
+  closeGroup: () => void;
+  /** Make a group and open it, so the farmer lands in the new room. */
+  createGroup: (input: { name: string; kind: GroupKind; members: GroupMember[] }) => ChatGroup;
+  sendToGroup: (groupId: string, text: string) => boolean;
+  /** Public communities and channels this farmer has not joined yet. */
+  rooms: PublicRoom[];
+  /** Join a public room, which also opens it. */
+  joinPublicRoom: (roomId: string) => void;
+  /**
+   * Take a room off this phone.
+   *
+   * A joined public room is left, and comes back to the join list. A room this
+   * phone made is deleted. The screen names the action; the outcome is the same.
+   */
+  removeGroup: (groupId: string) => void;
   /** True when the conversation is the shop's own thread rather than this phone's. */
   live: boolean;
 };
@@ -99,6 +137,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const online = useOnline();
 
   const [openThreadKey, setOpenThreadKey] = useState<string | null>(null);
+  const [openGroupId, setOpenGroupId] = useState<string | null>(null);
 
   /*
    * The live conversations are the shop network's, and there is one per dealer the
@@ -113,6 +152,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ChatValue>(() => {
     const openThread = (dealerId: string) => {
+      /* Opening a shop conversation closes a group: one conversation is on screen
+         at a time, and the Chat tab has one back button. */
+      setOpenGroupId(null);
       if (live) {
         /* Reading a conversation is what makes its badge true, and on the live
            source the badge is counted from the shop's outbox. Only this
@@ -164,6 +206,74 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               }),
         }));
 
+    const groups = sortedGroups(state);
+    const openGroup = groupById({ groups: state.groups }, openGroupId);
+
+    /*
+     * Both sources share these three actions, because groups are this phone's
+     * until the server learns them: whether the shop network is configured or
+     * not, a group is made, written to and kept in the same document.
+     */
+    const createGroup = (input: GroupInput): ChatGroup => {
+      const { state: next, group } = addGroup({ groups: state.groups }, input, Date.now());
+      setState((current) => ({ ...current, groups: next.groups }));
+      setOpenThreadKey(null);
+      setOpenGroupId(group.id);
+      return group;
+    };
+
+    const openGroupThread = (groupId: string) => {
+      setOpenThreadKey(null);
+      setOpenGroupId(groupId);
+    };
+
+    const closeGroup = () => setOpenGroupId(null);
+
+    const sendToGroup = (groupId: string, text: string): boolean => {
+      const { state: next, sent } = sendGroupMessage(
+        { groups: state.groups },
+        groupId,
+        text,
+        Date.now(),
+        { id: ME, name: '' },
+      );
+      if (sent) setState((current) => ({ ...current, groups: next.groups }));
+      return sent;
+    };
+
+    /*
+     * Leaving or deleting: the room leaves the list, and its thread closes with it.
+     *
+     * A joined room returns to the join list on its own, because that list is the
+     * public rooms this phone does not have. The open id is closed here rather than
+     * in the screen, so no frame is drawn with a thread for a room that is gone.
+     */
+    const removeGroup = (groupId: string) => {
+      setState((current) => ({
+        ...current,
+        groups: removeGroupIn({ groups: current.groups }, groupId).groups,
+      }));
+      if (openGroupId === groupId) setOpenGroupId(null);
+    };
+
+    const rooms = openRooms({ groups: state.groups });
+
+    /*
+     * Joining a public room copies it into this phone's list and opens it, the way
+     * WhatsApp drops a farmer into a community they just joined. The copy carries
+     * the room's published count; there are no names to invent.
+     */
+    const joinPublicRoom = (roomId: string) => {
+      const room = PUBLIC_ROOMS.find((entry) => entry.id === roomId);
+      if (!room) return;
+      setState((current) => ({
+        ...current,
+        groups: joinRoomIn({ groups: current.groups }, room, Date.now()).state.groups,
+      }));
+      setOpenThreadKey(null);
+      setOpenGroupId(room.id);
+    };
+
     if (live) {
       const conversations: ChatConversation[] = shop.conversations.map((conversation) => {
         const messages = [...conversation.messages, ...outboxFor(conversation.shopId)];
@@ -205,6 +315,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           void shop.send(body, dealerId);
           return true;
         },
+        groups,
+        openGroupId,
+        openGroup,
+        openGroupThread,
+        closeGroup,
+        createGroup,
+        sendToGroup,
+        rooms,
+        joinPublicRoom,
+        removeGroup,
         live: true,
       };
     }
@@ -243,6 +363,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         if (sent) setState(next);
         return sent;
       },
+      groups,
+      openGroupId,
+      openGroup,
+      openGroupThread,
+      closeGroup,
+      createGroup,
+      sendToGroup,
+      rooms,
+      joinPublicRoom,
+      removeGroup,
       live: false,
     };
   }, [
@@ -252,6 +382,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     live,
     liveDealerId,
     online,
+    openGroupId,
     openThreadKey,
     setState,
     shop,

@@ -455,6 +455,84 @@ export const en = {
   'chat.time.2h': '2h',
   'chat.time.yesterday': 'Yesterday',
   'chat.time.mon': 'Mon',
+  /*
+   * The plus on the Chat tab. Four doors, the same four WhatsApp puts behind its
+   * own plus, plus the shop code this app needs.
+   */
+  'chat.new.title': 'Start something new',
+  'chat.new.group': 'New group',
+  'chat.new.community': 'New community',
+  'chat.new.broadcast': 'New broadcast',
+  'chat.new.channel': 'New channel',
+  'chat.new.join': 'Join a community or channel',
+  'chat.new.shopCode': 'Shop code',
+  'chat.new.hint': 'Groups are saved on this phone for now.',
+  'chat.new.hintPublic': 'Anyone can join from the join list. It is saved on this phone for now.',
+  'chat.new.hintBroadcast': 'Only you send. Only the people you pick get it.',
+  'chat.group.name': 'Name',
+  'chat.group.namePlaceholder': 'Group name',
+  'chat.group.members': 'Members',
+  'chat.group.recipientsLabel': 'Recipients',
+  'chat.group.search': 'Search people',
+  'chat.group.noPeople': 'No one from the community to add yet. Add a person by name or phone.',
+  'chat.group.addPersonPlaceholder': 'Name or phone number',
+  'chat.group.add': 'Add',
+  'chat.group.removeMember': 'Remove {name}',
+  'chat.group.create': 'Create',
+  'chat.group.nameRequired': 'Enter a group name.',
+  'chat.group.membersRequired': 'Add at least one member.',
+  'chat.group.recipientsRequired': 'Add at least one recipient.',
+  'chat.group.membersCount': '{count} members',
+  /* A channel has followers rather than members, the way WhatsApp names them. */
+  'chat.group.followers': '{count} followers',
+  'chat.group.oneFollower': '1 follower',
+  /* A broadcast is a private list of people one farmer writes to. */
+  'chat.group.recipients': '{count} recipients',
+  'chat.group.oneRecipient': '1 recipient',
+  'chat.group.empty': 'No messages yet. Say salam.',
+  'chat.group.adminsEmpty': 'No messages yet. You write them here.',
+  'chat.group.previewEmpty': 'No messages yet',
+  'chat.group.broadcastOnly': 'In a broadcast only you can send messages.',
+  'chat.group.compose': 'Write a message',
+  'chat.group.kind.group': 'Group',
+  'chat.group.kind.community': 'Community',
+  'chat.group.kind.broadcast': 'Broadcast',
+  'chat.group.kind.channel': 'Channel',
+  'chat.group.channelOnly': 'In a channel only you can send messages.',
+  /*
+   * The room's own page, opened from its name in the header. It says what kind of
+   * room this is, who is in it, and how to leave or delete it.
+   */
+  'chat.group.detail.open': 'Room details',
+  'chat.group.detail.title': 'Room details',
+  'chat.group.detail.about': 'About',
+  'chat.group.detail.people': 'People',
+  'chat.group.detail.madeYou': 'You made this room',
+  'chat.group.detail.joined': 'You joined this room',
+  'chat.group.detail.creatorRole': 'Creator',
+  'chat.group.detail.memberRole': 'Member',
+  'chat.group.detail.hidden': 'The people in this room are not listed on this phone yet.',
+  'chat.group.detail.aboutGroup': 'A private group. Only the people you added are in it.',
+  'chat.group.detail.aboutCommunity': 'A public community. Anyone can join it.',
+  'chat.group.detail.aboutBroadcast':
+    'A private message list. Only you send, and only the people you chose get it.',
+  'chat.group.detail.aboutChannel': 'A public channel. Anyone can follow it. Only you send.',
+  'chat.group.detail.leave': 'Leave room',
+  'chat.group.detail.leaveConfirm':
+    'Leave {name}? The messages you wrote in it are deleted and cannot come back. The room returns to the join list.',
+  'chat.group.detail.leaveYes': 'Leave',
+  'chat.group.detail.delete': 'Delete room',
+  'chat.group.detail.deleteConfirm': 'Delete {name} for good? Nobody can open it again.',
+  'chat.group.detail.deleteYes': 'Delete',
+  'chat.join.members': '{count} members',
+  'chat.join.empty': 'Nothing public to join right now.',
+  'chat.join.action': 'Join',
+  'chat.room.mandi.name': 'Mandi rates',
+  'chat.room.mandi.about': 'Daily prices from the mandi, sent by the market office.',
+  'chat.room.wheat.name': 'Wheat growers',
+  'chat.room.wheat.about': 'A community for wheat growers to ask and answer.',
+  'chat.room.pest.name': 'Pest alerts',
+  'chat.room.pest.about': 'Warnings about pests and disease in the area.',
 
   // ── community ────────────────────────────────────────────────────────────
   'community.title': 'Community',
@@ -624,8 +702,13 @@ export const en = {
     'Anyone can see what you post, and a photo can carry the place it was taken. Do not photograph another person\u2019s field or house without asking.',
   'community.terms.3':
     'Advice here — the Agri Expert\u2019s included — is guidance, not a guarantee. Read the label and confirm the dose before you spray.',
+  /*
+   * This said "saved on this phone only, no server copy". That stopped being true
+   * when the provider began syncing the feed: a signed-in farmer's posts reach the
+   * community service, and clearing the app's data does not recall them.
+   */
   'community.terms.4':
-    'Posts are saved on this phone only. Clearing the app\u2019s data removes them, and there is no server copy yet.',
+    'Posts are saved on this phone and, when you are signed in, shared with the community service. Clearing the app\u2019s data removes the copy on this phone, not what was already shared.',
 
   /* ── the seeded threads ────────────────────────────────────────────────
      Every reply the feed offers as a number exists as a line of text: "12
@@ -1473,8 +1556,13 @@ export const en = {
     'Connect to a shop in Chat first. Then its messages can reach this phone.',
   'alerts.settings.shopPushUnavailable':
     'This build cannot show shop messages on the phone. Messages still arrive in Chat.',
+  /*
+   * True in both cases: a registration the shop refused, and a check that could
+   * not reach the shop at all. The old sentence claimed the phone was not
+   * registered, which an offline check cannot know.
+   */
   'alerts.settings.shopPushFailed':
-    'Shop messages could not be turned on just now. The phone is not registered with the shop yet.',
+    'Could not confirm with the shop just now. Turn shop messages on again when you are online.',
   'alerts.settings.shopPushRetry': 'Try again',
   'permission.phone': 'Phone notifications',
   'permission.phoneHint': 'A dealer’s reply and farm alerts can reach you when the app is closed.',
@@ -2375,6 +2463,74 @@ const urBase = {
   'chat.time.2h': '2 گھنٹے',
   'chat.time.yesterday': 'کل',
   'chat.time.mon': 'پیر',
+  'chat.new.title': 'کچھ نیا شروع کریں',
+  'chat.new.group': 'نیا گروپ',
+  'chat.new.community': 'نئی کمیونٹی',
+  'chat.new.broadcast': 'نیا براڈکاسٹ',
+  'chat.new.channel': 'نیا چینل',
+  'chat.new.join': 'کمیونٹی یا چینل میں شامل ہوں',
+  'chat.new.shopCode': 'دکان کا کوڈ',
+  'chat.new.hint': 'گروپس فی الحال اسی فون پر محفوظ رہتے ہیں۔',
+  'chat.new.hintPublic': 'کوئی بھی فہرست سے شامل ہو سکتا ہے۔ فی الحال یہ اسی فون پر محفوظ ہے۔',
+  'chat.new.hintBroadcast': 'بھیجتے صرف آپ ہیں۔ صرف آپ کے چنے ہوئے لوگ پاتے ہیں۔',
+  'chat.group.name': 'نام',
+  'chat.group.namePlaceholder': 'گروپ کا نام',
+  'chat.group.members': 'ممبرز',
+  'chat.group.recipientsLabel': 'وصول کنندگان',
+  'chat.group.search': 'لوگ تلاش کریں',
+  'chat.group.noPeople': 'کمیونٹی میں شامل کرنے کے لیے ابھی کوئی نہیں۔ نام یا فون نمبر لکھ کر شامل کریں۔',
+  'chat.group.addPersonPlaceholder': 'نام یا فون نمبر',
+  'chat.group.add': 'شامل کریں',
+  'chat.group.removeMember': '{name} کو ہٹائیں',
+  'chat.group.create': 'بنائیں',
+  'chat.group.nameRequired': 'گروپ کا نام لکھیں۔',
+  'chat.group.membersRequired': 'کم از کم ایک ممبر شامل کریں۔',
+  'chat.group.recipientsRequired': 'کم از کم ایک وصول کنندہ شامل کریں۔',
+  'chat.group.membersCount': '{count} ممبر',
+  'chat.group.followers': '{count} فالوور',
+  'chat.group.oneFollower': '1 فالوور',
+  'chat.group.recipients': '{count} وصول کنندہ',
+  'chat.group.oneRecipient': '1 وصول کنندہ',
+  'chat.group.empty': 'ابھی کوئی پیغام نہیں۔ سلام کہیں۔',
+  'chat.group.adminsEmpty': 'ابھی کوئی پیغام نہیں۔ پہلا پیغام آپ بھیجیں۔',
+  'chat.group.previewEmpty': 'ابھی کوئی پیغام نہیں',
+  'chat.group.broadcastOnly': 'براڈکاسٹ میں صرف آپ پیغام بھیج سکتے ہیں۔',
+  'chat.group.compose': 'پیغام لکھیں',
+  'chat.group.kind.group': 'گروپ',
+  'chat.group.kind.community': 'کمیونٹی',
+  'chat.group.kind.broadcast': 'براڈکاسٹ',
+  'chat.group.kind.channel': 'چینل',
+  'chat.group.channelOnly': 'چینل میں صرف آپ پیغام بھیج سکتے ہیں۔',
+  'chat.group.detail.open': 'کمرے کی تفصیل',
+  'chat.group.detail.title': 'کمرے کی تفصیل',
+  'chat.group.detail.about': 'تعارف',
+  'chat.group.detail.people': 'لوگ',
+  'chat.group.detail.madeYou': 'یہ کمرہ آپ نے بنایا',
+  'chat.group.detail.joined': 'آپ اس کمرے میں شامل ہوئے',
+  'chat.group.detail.creatorRole': 'بانی',
+  'chat.group.detail.memberRole': 'ممبر',
+  'chat.group.detail.hidden': 'اس کمرے کے لوگ ابھی اس فون پر درج نہیں۔',
+  'chat.group.detail.aboutGroup': 'نجی گروپ۔ صرف وہی لوگ ہیں جنہیں آپ نے شامل کیا۔',
+  'chat.group.detail.aboutCommunity': 'عوامی کمیونٹی۔ کوئی بھی شامل ہو سکتا ہے۔',
+  'chat.group.detail.aboutBroadcast':
+    'نجی براڈکاسٹ۔ صرف آپ بھیجتے ہیں، اور صرف آپ کے چنے ہوئے لوگ پاتے ہیں۔',
+  'chat.group.detail.aboutChannel': 'عوامی چینل۔ کوئی بھی فالو کر سکتا ہے۔ بھیجتے صرف آپ ہیں۔',
+  'chat.group.detail.leave': 'کمرہ چھوڑیں',
+  'chat.group.detail.leaveConfirm':
+    '«{name}» چھوڑ دیں؟ اس میں آپ کے لکھے پیغام حذف ہو جائیں گے اور واپس نہیں آئیں گے۔ کمرہ فہرست میں واپس چلا جائے گا۔',
+  'chat.group.detail.leaveYes': 'چھوڑیں',
+  'chat.group.detail.delete': 'کمرہ حذف کریں',
+  'chat.group.detail.deleteConfirm': '«{name}» ہمیشہ کے لیے حذف کریں؟ یہ دوبارہ نہیں کھلے گا۔',
+  'chat.group.detail.deleteYes': 'حذف کریں',
+  'chat.join.members': '{count} ممبر',
+  'chat.join.empty': 'ابھی شامل ہونے کے لیے کچھ عوامی نہیں۔',
+  'chat.join.action': 'شامل ہوں',
+  'chat.room.mandi.name': 'منڈی کے بھاؤ',
+  'chat.room.mandi.about': 'منڈی کے روزانہ کے بھاؤ، مارکیٹ آفس کی طرف سے۔',
+  'chat.room.wheat.name': 'گندم کاشتکار',
+  'chat.room.wheat.about': 'گندم کاشتکاروں کی کمیونٹی، سوال اور جواب کے لیے۔',
+  'chat.room.pest.name': 'کیڑوں کا انتباہ',
+  'chat.room.pest.about': 'علاقے میں کیڑوں اور بیماریوں کی وارننگ۔',
 
   'community.title': 'برادری',
   'community.add': 'شامل کریں',
@@ -2525,7 +2681,7 @@ const urBase = {
   'community.terms.3':
     'یہاں کا مشورہ — زرعی ماہر کا بھی — رہنمائی ہے، ضمانت نہیں۔ سپرے سے پہلے لیبل پڑھ کر مقدار پکی کریں۔',
   'community.terms.4':
-    'پوسٹیں صرف اسی فون میں محفوظ ہوتی ہیں۔ ایپ کا ڈیٹا صاف کرنے پر وہ ختم ہو جائیں گی، ابھی سرور پر کوئی نقل نہیں۔',
+    'پوسٹیں اس فون میں محفوظ ہوتی ہیں اور سائن اِن ہونے پر کمیونٹی سروس کے ساتھ شیئر ہوتی ہیں۔ ایپ کا ڈیٹا صاف کرنے سے صرف اس فون کی نقل ختم ہوتی ہے، جو شیئر ہو چکا وہ نہیں۔',
 
   'community.c1.1': 'رات یہاں 40 ملی میٹر بارش ہوئی۔ آپ کا کھیت بھی ویسا ہی ہے تو رکیں — جڑیں تو پہلے ہی پانی میں ہیں۔',
   'community.c1.2': 'میرا کھیت نالی کے کنارے نیچے والا حصہ ہے، اسی کی فکر ہے۔ آدھا حصہ پانی روک لیتا ہے۔',
@@ -3298,7 +3454,7 @@ const urBase = {
   'alerts.settings.shopPushUnavailable':
     'یہ بلڈ فون پر دکان کے پیغامات نہیں دکھا سکتا۔ پیغامات چیٹ میں پھر بھی آتے ہیں۔',
   'alerts.settings.shopPushFailed':
-    'ابھی دکان کے پیغامات آن نہیں ہو سکے۔ یہ فون ابھی دکان کے ساتھ رجسٹر نہیں ہوا۔',
+    'ابھی دکان سے تصدیق نہیں ہو سکی۔ آن لائن ہونے پر دکان کے پیغامات دوبارہ آن کریں۔',
   'alerts.settings.shopPushRetry': 'دوبارہ کوشش کریں',
   'permission.phone': 'فون کی اطلاعات',
   'permission.phoneHint': 'دکان کا جواب اور کھیتی کے انتباہ ایپ بند ہونے پر بھی آ سکتے ہیں۔',

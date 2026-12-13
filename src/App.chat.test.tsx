@@ -131,6 +131,114 @@ describe('chat', () => {
     expect(screen.getByText('Two bags of urea please')).toBeInTheDocument();
   });
 
+  /*
+   * The group path, driven the way a farmer drives it.
+   *
+   * This exists because a real defect — a return placed above a `useMemo` — only
+   * showed up by hand: creating a group changed how many hooks ran and crashed the
+   * tab. A test that makes a group, writes in it and restarts the app catches that
+   * class of bug where a unit test cannot.
+   */
+  it('makes a group with a typed member, writes in it, and keeps it after a restart', async () => {
+    const first = render(<App />);
+    await openChat();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Start something new' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'New group' }));
+
+    await userEvent.type(screen.getByLabelText('Name'), 'Cotton growers');
+    await userEvent.type(screen.getByLabelText('Name or phone number'), 'Sajid Khan');
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByRole('button', { name: /Remove Sajid Khan/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    /* The new room opens, and it is a thread with a composer. */
+    expect(await screen.findByText('Cotton growers')).toBeInTheDocument();
+    expect(screen.getByText('2 members')).toBeInTheDocument();
+    await userEvent.type(screen.getByPlaceholderText('Write a message'), 'Salam, kal pani lagega?');
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(await screen.findByText('Salam, kal pani lagega?')).toBeInTheDocument();
+
+    /* The restart: the group and its line are still on this phone. */
+    first.unmount();
+    render(<App />);
+    await openChat();
+
+    const row = screen.getByRole('button', { name: 'Open conversation with Cotton growers' });
+    expect(row).toHaveTextContent('Salam, kal pani lagega?');
+    await userEvent.click(row);
+
+    expect(await screen.findByText('Salam, kal pani lagega?')).toBeInTheDocument();
+    expect(screen.getByText('2 members')).toBeInTheDocument();
+  });
+
+  it('joins a public community from the join list', async () => {
+    render(<App />);
+    await openChat();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Start something new' }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Join a community or channel' }),
+    );
+
+    /* A farmer can join without anybody selecting them: the room is public. */
+    expect(await screen.findByText('Wheat growers')).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole('button', { name: 'Join' })[1]!);
+
+    expect(await screen.findByText('Wheat growers')).toBeInTheDocument();
+    expect(screen.getByText('54 members')).toBeInTheDocument();
+  });
+
+  /*
+   * The way out of a joined room.
+   *
+   * A farmer who joined a public community could open it and never leave it: the
+   * room was copied in on join, and nothing took it out again. The name in the
+   * header now opens the room's page, and the page is where leaving lives.
+   */
+  it('opens a joined room\'s details and leaves it back to the join list', async () => {
+    render(<App />);
+    await openChat();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Start something new' }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Join a community or channel' }),
+    );
+    await userEvent.click(screen.getAllByRole('button', { name: 'Join' })[1]!);
+    expect(await screen.findByText('54 members')).toBeInTheDocument();
+    /* The bar, and the assistant in it, leaves with the list: a room is an inner
+       screen, and the assistant is a destination of the tabs only. */
+    expect(screen.queryByRole('navigation', { name: 'Main' })).not.toBeInTheDocument();
+
+    /* The name in the header is the door to the room's page. */
+    await userEvent.click(screen.getByRole('button', { name: 'Room details' }));
+    expect(await screen.findByRole('heading', { name: 'Room details' })).toBeInTheDocument();
+    expect(screen.getByText(/A community for wheat growers/)).toBeInTheDocument();
+    /* On the room's page the count sits beside the kind on one line. */
+    expect(screen.getByText(/54 members/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Leave room' }));
+    /* The confirm warns about the one loss a farmer cannot undo. */
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The messages you wrote in it are deleted and cannot come back.',
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Leave' }));
+
+    /* Back on the list, and the room is gone from it. */
+    await screen.findByRole('heading', { name: 'Messages' });
+    expect(screen.getByRole('navigation', { name: 'Main' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Open conversation with Wheat growers' }),
+    ).not.toBeInTheDocument();
+
+    /* And it is offered again, because leaving is not a refusal. */
+    await userEvent.click(screen.getByRole('button', { name: 'Start something new' }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Join a community or channel' }),
+    );
+    expect(await screen.findByText('Wheat growers')).toBeInTheDocument();
+  });
+
   it('searches the conversations, and says so when nothing matches', async () => {
     withHistory();
     render(<App />);
