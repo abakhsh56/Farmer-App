@@ -39,8 +39,17 @@
  * Both hold the key server-side; neither receives it from here. `VITE_VOICE_ENDPOINT`
  * overrides the first one for a deployment that hosts the function elsewhere.
  */
+import { Capacitor } from '@capacitor/core';
+
 const PRIMARY = ((import.meta.env.VITE_VOICE_ENDPOINT as string | undefined) ?? '/api/tts').trim();
 const FALLBACK = 'https://farmer-voice-urdu-tts-d1zqij.freebuff.site';
+
+/** How long a part waits before it is asked for once more after a `429`. */
+const RETRY_AFTER_BUSY_MS = 700;
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /** The host that last answered, so a dead primary is not retried every sentence. */
 let chosen: string | null = null;
@@ -53,10 +62,65 @@ let chosen: string | null = null;
  * sentence was synthesised. The split is on sentence ends, so a join is heard as
  * a pause rather than as two half-sentences.
  */
-const CHUNK_CHARS = 220;
+/**
+ * Bigger than it was, because the quota is smaller than anyone assumed.
+ *
+ * Measured 2026-12-13: the free tier allows **ten requests a day per model**, and
+ * a sentence-sized part spends one of them. At 220 characters a single piece of
+ * advice was four to eight requests, so one card emptied the day and the speaker
+ * was silent until midnight. At 420 a typical passage is two, and the parts are
+ * still small enough that the first one is heard while the second is made.
+ */
+const CHUNK_CHARS = 420;
 
 /** One synthesised part per sentence, kept for the life of the page. */
 const parts = new Map<string, Blob>();
+
+/**
+ * The audio also goes into the browser's own cache, keyed by the sentence.
+ *
+ * Ten requests a day is one reading if every opening of the card asks again, so a
+ * sentence that has been made once must never be made twice — not after a reload,
+ * and not after the app is closed. The map above is the fast path; this is the one
+ * that survives a restart, and it is why the second press of the same advice is
+ * sound rather than a wait.
+ */
+const PART_CACHE = 'farmer-voice-v1';
+
+function cacheKey(text: string): string {
+  /* A short stable key. The Urdu sentence itself would make a key of kilobytes,
+     and the key is only ever read inside this cache. */
+  let hash = 5381;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(index)) >>> 0;
+  }
+  return `/voice/${hash.toString(36)}-${text.length}`;
+}
+
+async function readCachedPart(text: string): Promise<Blob | null> {
+  if (typeof caches === 'undefined') return null;
+  try {
+    const cache = await caches.open(PART_CACHE);
+    const hit = await cache.match(cacheKey(text));
+    return hit ? await hit.blob() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedPart(text: string, audio: Blob): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  try {
+    const cache = await caches.open(PART_CACHE);
+    await cache.put(
+      cacheKey(text),
+      new Response(audio, { headers: { 'Content-Type': audio.type || 'audio/wav' } }),
+    );
+  } catch {
+    /* A full or unavailable cache is not a reason to lose the sentence that was
+       just made; the session map already holds it. */
+  }
+}
 
 /**
  * Splits on sentence ends, then on length, and never mid-sentence unless a single
@@ -95,48 +159,72 @@ function split(text: string): string[] {
 
 function candidates(): string[] {
   if (chosen) return [chosen];
-  return [...new Set([PRIMARY, FALLBACK].filter((url) => url.length > 0))];
+  /*
+   * In the installed app the page is served from `https://localhost`, where
+   * `/api/tts` is not a function and can never answer, so the Worker is asked
+   * first. The old order spent a failed request on every first press, and its
+   * failure is the reason a press felt slower than the network behind it.
+   */
+  const order = Capacitor.isNativePlatform() ? [FALLBACK, PRIMARY] : [PRIMARY, FALLBACK];
+  return [...new Set(order.filter((url) => url.length > 0))];
 }
 
 async function fetchPart(text: string, signal?: AbortSignal): Promise<Blob> {
   const cached = parts.get(text);
   if (cached) return cached;
 
+  const stored = await readCachedPart(text);
+  if (stored) {
+    parts.set(text, stored);
+    return stored;
+  }
+
   let lastError: Error | null = null;
 
   for (const endpoint of candidates()) {
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, language: 'ur-PK' }),
-        signal,
-      });
-    } catch (failure) {
-      if (signal?.aborted) throw failure;
-      lastError = failure instanceof Error ? failure : new Error('The voice could not be reached.');
-      continue;
-    }
-
-    if (response.ok) {
-      const audio = await response.blob();
-      chosen = endpoint;
-      parts.set(text, audio);
-      return audio;
-    }
-
     /*
-     * A refusal is a short machine code, not prose. 429 is the one answer worth
-     * stopping for: the provider's own free-tier limit, which the other host would
-     * hit just the same.
+     * Two attempts per host. The endpoint lets a reading's sentences through at a
+     * quarter-second spacing, and a burst can still trip it; one retry after the
+     * gap turns that into a short pause inside the reading instead of a sentence
+     * that is never heard.
      */
-    if (response.status === 429) {
-      throw new Error('The Urdu voice is busy. Try again in a moment.');
-    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let response: Response;
+      try {
+        response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, language: 'ur-PK' }),
+          signal,
+        });
+      } catch (failure) {
+        if (signal?.aborted) throw failure;
+        lastError = failure instanceof Error ? failure : new Error('The voice could not be reached.');
+        break;
+      }
 
-    const detail = await response.text().catch(() => '');
-    lastError = new Error(`The Urdu voice is not available (${response.status}). ${detail}`.trim());
+      if (response.ok) {
+        const audio = await response.blob();
+        chosen = endpoint;
+        parts.set(text, audio);
+        void writeCachedPart(text, audio);
+        return audio;
+      }
+
+      /* A refusal is a short machine code, not prose. After the retry, 429 stops
+         the reading: the limit is the provider's, and the other host shares it. */
+      if (response.status === 429) {
+        if (attempt === 0) {
+          await wait(RETRY_AFTER_BUSY_MS);
+          continue;
+        }
+        throw new Error('The Urdu voice is busy. Try again in a moment.');
+      }
+
+      const detail = await response.text().catch(() => '');
+      lastError = new Error(`The Urdu voice is not available (${response.status}). ${detail}`.trim());
+      break;
+    }
   }
 
   throw lastError ?? new Error('The Urdu voice is not available.');
@@ -197,7 +285,8 @@ export function prewarmUrduVoice(text: string): void {
   void synthesiseUrduSpeech(text, () => undefined).catch(() => undefined);
 }
 
-/** Forgets the session's cached parts. Used by tests and after a language switch. */
+/** Forgets the cached parts, on the device as well. Used by tests. */
 export function clearVoiceCache(): void {
   parts.clear();
+  if (typeof caches !== 'undefined') void caches.delete(PART_CACHE).catch(() => undefined);
 }
