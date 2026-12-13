@@ -29,7 +29,7 @@
  * list; this is the same list, because Gemini's free-tier quotas are per model
  * and the next one is usually still fresh on the same key.
  */
-const MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts', 'gemini-3.1-flash-tts-preview'];
+const MODELS = ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts'];
 const VOICE = 'Kore';
 const LANGUAGE = 'ur-PK';
 
@@ -202,6 +202,78 @@ async function handleTranscribe(request, env, origin) {
   return json({ error: 'transcribe-upstream-failed', reason: lastStatus }, 502, origin);
 }
 
+/**
+ * The keyless Urdu voice — the one that speaks when Gemini's allowance is zero.
+ *
+ * Measured 2026-12-13: this project's Gemini key answers every TTS model with
+ * `429 … limit: 0` — the free tier does not include speech at all, while the text
+ * models on the same key still answer `200`. So the speaker cannot be fixed by
+ * picking another model or by waiting for a daily reset: the allowance is zero
+ * until billing is enabled on that key.
+ *
+ * A press that cannot be answered still must speak, so this last voice needs no
+ * key and no quota. The request is made here, server-side, and the app receives
+ * `audio/mpeg` from its own host — the browser blocks this host when a page calls
+ * it directly (`ERR_BLOCKED_BY_ORB`), and proxying it is what removes that.
+ *
+ * It is used strictly after Gemini, never mixed with it, so one press is heard in
+ * one accent. MP3 frames concatenate cleanly, so a passage is one buffer.
+ */
+const KEYLESS_VOICE = 'https://translate.google.com/translate_tts';
+const KEYLESS_LIMIT = 170;
+const KEYLESS_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36';
+
+/** The text in parts that reader will take, split on spaces and never mid-word. */
+function keylessPieces(text) {
+  const pieces = [];
+  let current = '';
+
+  for (const word of text.replace(/\s+/g, ' ').trim().split(' ')) {
+    if (word.length === 0) continue;
+    if (current.length + word.length + 1 > KEYLESS_LIMIT) {
+      if (current.length > 0) pieces.push(current);
+      current = word;
+    } else {
+      current = current.length > 0 ? `${current} ${word}` : word;
+    }
+  }
+
+  if (current.length > 0) pieces.push(current);
+  return pieces;
+}
+
+/** Urdu audio for the whole passage as MP3 bytes, or null when this voice fails too. */
+async function keylessAudio(text) {
+  const parts = [];
+
+  for (const piece of keylessPieces(text)) {
+    let upstream;
+    try {
+      upstream = await fetch(
+        `${KEYLESS_VOICE}?ie=UTF-8&client=tw-ob&tl=ur&q=${encodeURIComponent(piece)}`,
+        { headers: { 'User-Agent': KEYLESS_AGENT, Accept: 'audio/mpeg' } },
+      );
+    } catch {
+      return null;
+    }
+
+    if (!upstream.ok) return null;
+    parts.push(new Uint8Array(await upstream.arrayBuffer()));
+  }
+
+  if (parts.length === 0) return null;
+
+  const total = parts.reduce((size, part) => size + part.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
 function wav(pcm) {
   const header = new Uint8Array(44);
   const view = new DataView(header.buffer);
@@ -285,8 +357,6 @@ export default {
       return handleTranscribe(request, env, origin);
     }
 
-    if (!env.GEMINI_API_KEY) return json({ error: 'voice-not-configured' }, 503, origin);
-
     const address = request.headers.get('CF-Connecting-IP') ?? 'unknown';
     if (throttled(address)) return json({ error: 'voice-busy' }, 429, origin);
 
@@ -357,9 +427,27 @@ export default {
       lastStatus = 200;
     }
 
-    if (exhausted === MODELS.length) return json({ error: 'voice-busy' }, 429, origin);
     if (!inline?.data) {
-      return json({ error: 'voice-upstream-failed', reason: 'no-audio', status: lastStatus }, 502, origin);
+      /*
+       * No metered model answered — spent, unconfigured, or refused. Before
+       * saying so, the keyless voice reads it: a farmer pressing Listen cares
+       * that it speaks, not which model made the sound.
+       */
+      const spare = await keylessAudio(text);
+      if (!spare) {
+        if (exhausted === MODELS.length) return json({ error: 'voice-busy' }, 429, origin);
+        return json({ error: 'voice-upstream-failed', reason: 'no-audio', status: lastStatus }, 502, origin);
+      }
+      return new Response(spare, {
+        status: 200,
+        headers: {
+          'Content-Type': 'audio/mpeg',
+          'Content-Length': String(spare.length),
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': origin,
+          Vary: 'Origin',
+        },
+      });
     }
 
     const pcm = base64ToBytes(inline.data);

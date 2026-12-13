@@ -37,12 +37,6 @@
  *   `<audio>` element instead, which needs no key and is not blocked the way a
  *   cross-origin `fetch` would be.
  *
- *   A keyless web endpoint was tried for this and does not work from a page, and
- *   the file records it so the next person does not spend the same hour on it:
- *   that endpoint answers a bare request with `audio/mpeg`, but with a browser's
- *   own headers it answers **404 `text/html`**, which Chrome then refuses as
- *   `ERR_BLOCKED_BY_ORB` — verified in this app's own network log.
- *
  *   The offline answer — an Urdu model running on the device — was investigated
  *   and is real but not finished, and this records exactly where it stops: Piper
  *   does publish an Urdu voice (`rhasspy/piper-voices` → `ur/ur_PK` →
@@ -254,35 +248,7 @@ export function primeSpeechPlayback(): void {
 
 function freeVoiceUrl(url: string): void {
   voiceUrls = voiceUrls.filter((pending) => pending !== url);
-  /* Only an object URL is ours to revoke; a keyless part is a remote URL. */
-  if (url.startsWith('blob:')) URL.revokeObjectURL(url);
-}
-
-/**
- * The keyless Urdu voice, used only when the app's own voice cannot be made.
- *
- * The app's voice is a cloud model, and a cloud model has a daily quota. On
- * 2026-11-29 every TTS model answered `429` on the same key, so a pressed
- * speaker did nothing at all and said "the voice could not be played" — the
- * feature's whole purpose failing for a billing reason the farmer cannot act on.
- *
- * So there is one more voice, and it is the one that needs no key and no quota:
- * the same Urdu reader the search engine uses. It is deliberately last and it is
- * never mixed with the app's voice — a press is answered by exactly one voice, so
- * the farmer hears one accent instead of two. Each part is short because that
- * endpoint reads a short phrase at a time; the parts are the same sentence splits
- * the app voice already uses, so the joins still land on punctuation.
- */
-const KEYLESS_VOICE = 'https://translate.google.com/translate_tts';
-
-/** One URL per part, in reading order. Urdu is asked for explicitly. */
-export function keylessVoiceUrls(text: string): string[] {
-  return splitForSpeech(text, 170)
-    .filter((part) => part.trim().length > 0)
-    .map(
-      (part) =>
-        `${KEYLESS_VOICE}?ie=UTF-8&client=tw-ob&tl=ur&q=${encodeURIComponent(part.trim())}`,
-    );
+  URL.revokeObjectURL(url);
 }
 
 /** Drops everything waiting to be played. Called by a stop, and by a new press. */
@@ -396,9 +362,9 @@ export async function speakWithAppVoice(
     });
   } catch {
     /*
-     * The app's voice is out of quota, or unreachable. That is not the farmer's
-     * problem to read about: the keyless Urdu voice below answers instead, and
-     * only if that fails too does the press go unanswered (see `answer(false)`).
+     * The app's voice is unreachable or refused. `cloudVoice.ts` already logged
+     * the real cause, so the press is simply answered as not started; the worker
+     * is the only voice and there is no second host to fall back to.
      */
     spoken = false;
   }
@@ -408,9 +374,9 @@ export async function speakWithAppVoice(
     /* A newer press owns the voice now, and it must not have its state cleared. */
     answer(true);
   } else if (!spoken && handed === 0) {
-    const keyless = keylessVoiceUrls(text);
-    if (keyless.length === 0) answer(false);
-    else queue.push(...keyless);
+    /* Nothing was made, so nothing is played. The browser-blocked keyless URLs
+       are gone: the worker reads the keyless voice server-side now. */
+    answer(false);
   }
   pump();
 
@@ -476,8 +442,7 @@ export function stopSpeaking(): void {
   engine()?.synth.cancel();
 
   /* Bumping the token is what stops the queue: a part still being made is
-     dropped, and the pump refuses to hand over the next one. A keyless part is a
-     remote URL, so the element is paused rather than its source revoked. */
+     dropped, and the pump refuses to hand over the next one. */
   voiceToken += 1;
   if (voicePlayer) {
     voicePlayer.onended = null;

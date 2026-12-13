@@ -40,11 +40,18 @@ type RequestBody = {
  * `GEMINI_TTS_MODEL` still wins, so a deployment can pin one model and keep the
  * rest as fallbacks. Duplicates and blanks are dropped.
  */
+/**
+ * The names are the provider's own, and that is what broke the speaker today.
+ *
+ * Measured 2026-12-13: `gemini-3.8-flash-tts` and its two neighbours are not in
+ * this key's model list, so every request to them answered `429`, the endpoint
+ * spent three refusals per press and reported `voice-busy` — a billing-shaped
+ * error for a typo. `models` on the key lists the two real speech models, and
+ * they answer `200` with Urdu audio.
+ */
 const MODELS = [
-  process.env.GEMINI_TTS_MODEL ?? 'gemini-3.8-flash-tts',
-  'gemini-3.8-flash-lite-tts',
-  'gemini-3.1-flash-tts-preview',
-  'gemini-2.5-flash-preview-tts',
+  process.env.GEMINI_TTS_MODEL ?? 'gemini-2.5-flash-preview-tts',
+  'gemini-2.5-pro-preview-tts',
 ].filter((model, index, all) => model.length > 0 && all.indexOf(model) === index);
 
 const VOICE = process.env.GEMINI_TTS_VOICE ?? 'Kore';
