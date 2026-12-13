@@ -11,12 +11,24 @@ import {
   Search,
   Send,
   ShieldCheck,
+  UsersRound,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { EmptyState, LoadingState } from '@/components/States';
 import { Button } from '@/components/ui/button';
 import { useChat } from '@/chat/ChatProvider';
+import { GroupThread } from '@/chat/GroupThread';
+import { NewChatSheets, type NewChatMode } from '@/chat/NewChatSheets';
+import {
+  groupCountKey,
+  groupMemberCount,
+  groupName,
+  kindLabelKey,
+  type GroupMember,
+} from '@/chat/groups';
+import { useCommunity } from '@/community/CommunityProvider';
+import { authorNameOf, ME } from '@/data/community';
 import { ShopDetailSheet, type ShopDetail } from '@/shop/ShopDetailSheet';
 import { THREAD_META, type ChatMessage } from '@/data/chat';
 import { dealerNameKey } from '@/data/dealers';
@@ -103,8 +115,12 @@ export function ChatScreen({
   const { requestIdentity } = useSession();
   const chat = useChat();
   const orders = useOrders();
+  /* The people a group can be made with are the ones already talking nearby. */
+  const community = useCommunity();
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
+  /* Nothing, the four-door list, or one of the three forms. */
+  const [newChat, setNewChat] = useState<NewChatMode | null>(null);
   /*
    * The shop's own thread, when this build is connected to one. The screen asks it
    * only for the things the local store could never know: the shop's current name,
@@ -325,6 +341,21 @@ export function ChatScreen({
   const list = chat.conversations;
 
   /*
+   * Who can be added to a group: the people who already posted in the community,
+   * once each, named the way the feed names them. This phone has no address book,
+   * and inventing contacts would put strangers in a farmer's group.
+   */
+  const people = useMemo<GroupMember[]>(() => {
+    const found: GroupMember[] = [];
+    for (const post of community.posts) {
+      if (post.author === ME) continue;
+      if (found.some((person) => person.id === post.author)) continue;
+      found.push({ id: post.author, name: authorNameOf(post, t) });
+    }
+    return found.slice(0, 12);
+  }, [community.posts, t]);
+
+  /*
    * The search box filters on what the list actually shows — the shop's name, its
    * number and the last line of the conversation. A search field that accepts
    * typing and ignores it is worse than no field at all, because the farmer
@@ -345,6 +376,13 @@ export function ChatScreen({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list, query, t, shop.configured, shop.shops, shop.credential?.shopName]);
+
+  /* The same search, over the groups the farmer made. */
+  const groupMatches = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return chat.groups;
+    return chat.groups.filter((group) => group.name.toLowerCase().includes(needle));
+  }, [chat.groups, query]);
 
   /*
    * The thread follows its newest line.
@@ -380,14 +418,7 @@ export function ChatScreen({
     chat.openThread(dealerId);
   };
 
-  if (chat.status === 'loading') {
-    return (
-      <div className="flex flex-col px-4 pt-4">
-        <h1 className="text-title">{t('chat.title')}</h1>
-        <LoadingState label={t('chat.loading')} />
-      </div>
-    );
-  }
+  /* The conversation on screen is chosen below, after every hook has run. */
 
   const openMessages = chat.openThreadKey ? chat.messages(chat.openThreadKey) : null;
 
@@ -445,6 +476,42 @@ export function ChatScreen({
     }
     return list.sort((a, b) => a.at - b.at);
   }, [chat.live, chat.openThreadKey, openMessages, orders, threadRequests]);
+
+  /*
+   * The wait for the document, drawn after every hook.
+   *
+   * It used to return above the two `useMemo` calls below, so a status that
+   * changed from `loading` to `ready` ran more hooks than the render before it —
+   * the same rendered-fewer-hooks crash the group return had.
+   */
+  if (chat.status === 'loading') {
+    return (
+      <div className="flex flex-col px-4 pt-4">
+        <h1 className="text-title">{t('chat.title')}</h1>
+        <LoadingState label={t('chat.loading')} />
+      </div>
+    );
+  }
+
+  /*
+   * A group is a conversation of its own, so it takes the whole screen the way a
+   * shop thread does: same header, same composer, no tab bar underneath.
+   *
+   * This return sits after every hook on purpose: an early return above a `useMemo`
+   * changes how many hooks run between renders, which is fatal as soon as the
+   * group opens.
+   */
+  if (chat.openGroup) {
+    const group = chat.openGroup;
+    return (
+      <GroupThread
+        group={group}
+        onBack={chat.closeGroup}
+        onSend={(text) => chat.sendToGroup(group.id, text)}
+        onRemove={chat.removeGroup}
+      />
+    );
+  }
 
   if (chat.openThreadKey !== null) {
     const dealerId = chat.openThreadKey;
@@ -969,16 +1036,19 @@ export function ChatScreen({
           connecting a counter is something done before writing to it, and this is
           the tab a farmer opens to talk to a shop.
         */}
-        {shop.configured ? (
-          <button
-            type="button"
-            aria-label={t('shop.connect.title')}
-            onClick={() => setConnecting(true)}
-            className="grid size-10 shrink-0 place-items-center rounded-full bg-brand-soft text-brand"
-          >
-            <Plus className="size-5" aria-hidden />
-          </button>
-        ) : null}
+        {/*
+          The plus opens the same four doors WhatsApp puts behind its own: a
+          group, a community, a broadcast, and the shop code this app needs in
+          place of WhatsApp's linked devices.
+        */}
+        <button
+          type="button"
+          aria-label={t('chat.new.title')}
+          onClick={() => setNewChat('menu')}
+          className="grid size-11 shrink-0 place-items-center rounded-full bg-brand text-brand-foreground shadow-[0_8px_20px_-8px_rgba(23,22,18,0.55)] motion-safe:transition-transform motion-safe:active:scale-95"
+        >
+          <Plus className="size-5" aria-hidden />
+        </button>
       </header>
 
       {chat.online ? null : (
@@ -1017,7 +1087,7 @@ export function ChatScreen({
         />
       </div>
 
-      {list.length === 0 ? (
+      {list.length === 0 && chat.groups.length === 0 ? (
         <EmptyState
           icon={MessageCircle}
           title={t('chat.empty.title')}
@@ -1035,7 +1105,7 @@ export function ChatScreen({
             </div>
           }
         />
-      ) : matches.length === 0 ? (
+      ) : matches.length === 0 && groupMatches.length === 0 ? (
         /* The search found nothing — which is a different sentence from having no
            conversations at all. */
         <EmptyState
@@ -1047,6 +1117,43 @@ export function ChatScreen({
         /* Rows divided by a hairline rather than boxed into cards: the design
            reads as one list of conversations, not four unrelated objects. */
         <ul className="mt-2">
+          {/* Groups first: the rooms the farmer made, newest activity first. */}
+          {groupMatches.map((group) => {
+            const last = group.messages[group.messages.length - 1];
+            const name = groupName(group, t);
+            return (
+              <li key={group.id} className="border-b border-border">
+                <button
+                  type="button"
+                  onClick={() => chat.openGroupThread(group.id)}
+                  aria-label={t('chat.thread.open', { name })}
+                  className="flex w-full items-center gap-3 py-3 text-start"
+                >
+                  <span className="grid size-12 shrink-0 place-items-center rounded-full bg-brand-soft text-brand">
+                    <UsersRound className="size-6" aria-hidden />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate text-body font-medium">{name}</span>
+                      <span className="shrink-0 text-caption text-muted-foreground">
+                        {t(kindLabelKey(group.kind))}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block truncate text-body-sm text-muted-foreground">
+                      {last
+                        ? `${last.authorId === ME ? `${t('chat.you')}: ` : ''}${last.text}`
+                        : t('chat.group.previewEmpty')}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-caption text-muted-foreground">
+                    {t(groupCountKey(group.kind, groupMemberCount(group)), {
+                      count: groupMemberCount(group),
+                    })}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
           {matches.map((conversation, index) => {
             const { dealerId, lastMessage, unread: unreadCount, lastAt } = conversation;
             const meta = THREAD_META[dealerId];
@@ -1054,7 +1161,7 @@ export function ChatScreen({
             const preview = previewOf(lastMessage, t);
             const stamp = listStamp(lastAt, t) ?? (meta ? t(meta.timeKey) : null);
             const state = lastMessage ? deliveryOf(lastMessage) : null;
-            const first = index === 0;
+            const first = index === 0 && groupMatches.length === 0;
 
             return (
               <li key={dealerId} className={first ? '' : 'border-t border-border'}>
@@ -1112,6 +1219,27 @@ export function ChatScreen({
       )}
 
       {connecting ? <ShopConnectSheet onClose={() => setConnecting(false)} /> : null}
+
+      <NewChatSheets
+        mode={newChat}
+        suggestions={people}
+        shopConfigured={shop.configured}
+        onClose={() => setNewChat(null)}
+        onPick={(mode) => setNewChat(mode)}
+        onCreate={(name, kind, members) => {
+          chat.createGroup({ name, kind, members });
+          setNewChat(null);
+        }}
+        onShopCode={() => {
+          setNewChat(null);
+          setConnecting(true);
+        }}
+        rooms={chat.rooms}
+        onJoin={(roomId) => {
+          chat.joinPublicRoom(roomId);
+          setNewChat(null);
+        }}
+      />
     </div>
   );
 }

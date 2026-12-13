@@ -1,4 +1,4 @@
-import { ShoppingBag } from 'lucide-react';
+import { ShoppingBag, Sparkles } from 'lucide-react';
 import { TabGlyph } from '@/components/FilledTabIcon';
 import { useLocale } from '@/i18n/LocaleProvider';
 import type { MessageKey } from '@/i18n/catalog';
@@ -8,21 +8,24 @@ export type TabKey = 'home' | 'dealers' | 'assistant' | 'chat' | 'community';
 /**
  * The daily destinations, and the basket.
  *
- * The assistant used to hold the raised middle slot and now floats on the right,
- * above this bar. The middle slot went to the cart instead: a basket the farmer
- * has filled is a thing they need to see from wherever they are, and the badge
- * has to be visible without opening anything.
+ * The assistant is the last item rather than a circle over the bar: a farmer was
+ * told the assistant is a place to go, and a place belongs in the bar with the
+ * other five. Floating over the tabs also hid it behind a dialogue and put it in
+ * the composer's way inside a conversation.
  *
- * The four labelled destinations keep their glyphs — outlined when idle, filled
- * when active, so the silhouette never changes.
+ * The middle slot went to the cart: a basket the farmer has filled is a thing
+ * they need to see from wherever they are, and the badge has to be visible
+ * without opening anything.
+ *
+ * The destinations keep their glyphs — outlined when idle, filled when active, so
+ * the silhouette never changes.
  */
-type BarTab = Exclude<TabKey, 'assistant'>;
-
-const TABS: ReadonlyArray<{ key: BarTab; labelKey: MessageKey }> = [
+const TABS: ReadonlyArray<{ key: TabKey; labelKey: MessageKey }> = [
   { key: 'home', labelKey: 'nav.home' },
   { key: 'dealers', labelKey: 'nav.shop' },
   { key: 'chat', labelKey: 'nav.chat' },
   { key: 'community', labelKey: 'nav.community' },
+  { key: 'assistant', labelKey: 'nav.assistant' },
 ];
 
 export function AppTabBar({
@@ -38,7 +41,7 @@ export function AppTabBar({
 }) {
   const { t } = useLocale();
 
-  const tabButton = ({ key, labelKey }: { key: BarTab; labelKey: MessageKey }) => {
+  const tabButton = ({ key, labelKey }: { key: TabKey; labelKey: MessageKey }) => {
     const active = key === value;
     return (
       <li key={key}>
@@ -50,8 +53,17 @@ export function AppTabBar({
             active ? 'text-brand' : 'text-muted-foreground'
           }`}
         >
-          <TabGlyph tab={key} filled={active} />
-          {t(labelKey)}
+          {key === 'assistant' ? (
+            <Sparkles
+              className="size-5"
+              strokeWidth={1.8}
+              fill={active ? 'currentColor' : 'none'}
+              aria-hidden
+            />
+          ) : (
+            <TabGlyph tab={key} filled={active} />
+          )}
+          <span className="max-w-full truncate">{t(labelKey)}</span>
         </button>
       </li>
     );
@@ -62,7 +74,7 @@ export function AppTabBar({
       aria-label={t('nav.main')}
       className="relative border-t border-border bg-background pb-[env(safe-area-inset-bottom)]"
     >
-      <ul className="grid grid-cols-5">
+      <ul className="grid grid-cols-6">
         {TABS.slice(0, 2).map(tabButton)}
 
         {/* The cart is a nav item like the other four: same height, same label,
