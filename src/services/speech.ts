@@ -418,15 +418,20 @@ export async function speakWithAppVoice(
 }
 
 /**
- * Starts getting the app's Urdu voice ready without pressing anything: the model
- * arrives, and the sentence the farmer is about to hear is made in advance.
+ * Starts getting the app's Urdu voice ready without pressing anything: the first
+ * sentence the farmer is about to hear is made in advance.
  *
  * `text` is the advice the pill would read, which is known before it is pressed.
  * Wired to the `Listen` pill's hover and focus — see `SpeechProvider.warm`.
+ *
+ * Only the first part is made here, not the whole passage, and that is a quota
+ * decision: the free tier allows ten requests a day per model, and the card warms
+ * itself every time it opens. The rest is made while the first sentence is being
+ * heard, which is what the press pays for anyway.
  */
 export function warmAppVoice(text: string): void {
   void import('./cloudVoice')
-    .then((voice) => voice.prewarmUrduVoice(text))
+    .then((voice) => voice.warmUrduVoice(text))
     .catch(() => undefined);
 }
 

@@ -20,7 +20,16 @@
  *   · The provider's error body is never forwarded, since it can echo the text.
  */
 
-const MODEL = 'gemini-3.8-flash-tts';
+/**
+ * The models this endpoint may speak with, best first.
+ *
+ * One model was the whole failure on 2026-12-13: `gemini-3.8-flash-tts` spent its
+ * free-tier quota, every request answered `429`, and because there was nothing
+ * behind it the speaker was silent on every phone. `api/tts.ts` already tries a
+ * list; this is the same list, because Gemini's free-tier quotas are per model
+ * and the next one is usually still fresh on the same key.
+ */
+const MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts', 'gemini-3.1-flash-tts-preview'];
 const VOICE = 'Kore';
 const LANGUAGE = 'ur-PK';
 
@@ -30,9 +39,18 @@ const BITS = 16;
 
 const MAX_CHARS = 900;
 
-/** One request a second and forty a day per address, per isolate. */
-const MIN_GAP_MS = 1000;
-const DAILY_CAP = 40;
+/**
+ * A quarter-second between requests, and 300 a day per address, per isolate.
+ *
+ * It was one request a second and forty a day, which a normal reading broke in two
+ * ways at once. The client splits a passage into sentences and sends them back to
+ * back, so part two arrived inside the one-second gap and the reading stopped after
+ * the first sentence. And forty requests is fewer than ten passages: the warm-up
+ * that runs when a card opens spends the whole day before anyone presses anything,
+ * and after that every press answers `429` — the pill that "does nothing".
+ */
+const MIN_GAP_MS = 250;
+const DAILY_CAP = 300;
 
 /** address → { last, count, day } */
 const seen = new Map();
@@ -287,36 +305,62 @@ export default {
     const language = typeof body?.language === 'string' ? body.language.toLowerCase() : LANGUAGE.toLowerCase();
     if (!language.startsWith('ur')) return json({ error: 'unsupported-language' }, 400, origin);
 
-    let upstream;
-    try {
-      upstream = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text }] }],
-            generationConfig: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                languageCode: LANGUAGE,
-                voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } },
+    /*
+     * Each model in turn. A `429` means this model's quota is spent, not that the
+     * voice is broken, so the next one is asked; any other refusal moves on too,
+     * since one model's bad request is another model's good one often enough to
+     * be worth the second call.
+     */
+    let inline = null;
+    let exhausted = 0;
+    let lastStatus = 0;
+
+    for (const model of MODELS) {
+      let upstream;
+      try {
+        upstream = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text }] }],
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  languageCode: LANGUAGE,
+                  voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } },
+                },
               },
-            },
-          }),
-        },
-      );
-    } catch {
-      return json({ error: 'voice-upstream-failed' }, 502, origin);
+            }),
+          },
+        );
+      } catch {
+        lastStatus = 0;
+        continue;
+      }
+
+      if (upstream.status === 429) {
+        exhausted += 1;
+        continue;
+      }
+      if (!upstream.ok) {
+        lastStatus = upstream.status;
+        continue;
+      }
+
+      const payload = await upstream.json().catch(() => null);
+      inline = payload?.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData ?? null;
+      /* Audio from this model is the answer; a model that answered without audio
+         is a reason to ask the next one, not to give up. */
+      if (inline?.data) break;
+      lastStatus = 200;
     }
 
-    if (upstream.status === 429) return json({ error: 'voice-busy' }, 429, origin);
-    if (!upstream.ok) return json({ error: 'voice-upstream-failed', status: upstream.status }, 502, origin);
-
-    const payload = await upstream.json().catch(() => null);
-    const inline = payload?.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData;
-
-    if (!inline?.data) return json({ error: 'voice-upstream-failed', reason: 'no-audio' }, 502, origin);
+    if (exhausted === MODELS.length) return json({ error: 'voice-busy' }, 429, origin);
+    if (!inline?.data) {
+      return json({ error: 'voice-upstream-failed', reason: 'no-audio', status: lastStatus }, 502, origin);
+    }
 
     const pcm = base64ToBytes(inline.data);
     const audio = String(inline.mimeType ?? '').includes('wav') ? pcm : wav(pcm);
